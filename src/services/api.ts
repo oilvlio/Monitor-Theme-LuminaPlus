@@ -197,6 +197,7 @@ let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let liveSnapshotAt = 0;
 let snapshotRevision = 0;
+let visibilityListenerInstalled = false;
 const liveSnapshotListeners = new Set<(nodes: MonitorNode[]) => void>();
 
 export function subscribeLiveSnapshots(listener: (nodes: MonitorNode[]) => void): () => void {
@@ -221,8 +222,42 @@ function acceptSnapshot(payload: unknown) {
   return true;
 }
 
+function pauseLiveSocket() {
+  if (typeof window !== "undefined" && reconnectTimer != null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  const current = socket;
+  socket = null;
+  liveSnapshotAt = 0;
+  if (!current) return;
+  // A hidden page is no longer an active Monitor viewer. Suppress the normal
+  // close/reconnect path before closing so it cannot reconnect unseen.
+  current.onclose = null;
+  current.onerror = null;
+  current.onmessage = null;
+  current.close();
+}
+
+function handleLiveSocketVisibilityChange() {
+  if (document.hidden) {
+    pauseLiveSocket();
+    return;
+  }
+  ensureLiveSocket();
+}
+
 function ensureLiveSocket() {
-  if (typeof window === "undefined" || typeof WebSocket === "undefined" || socket) return;
+  if (typeof window === "undefined" || typeof WebSocket === "undefined") return;
+  if (typeof document !== "undefined" && !visibilityListenerInstalled) {
+    document.addEventListener("visibilitychange", handleLiveSocketVisibilityChange);
+    visibilityListenerInstalled = true;
+  }
+  if (typeof document !== "undefined" && document.hidden) {
+    pauseLiveSocket();
+    return;
+  }
+  if (socket) return;
   if (
     import.meta.env.DEV &&
     typeof sessionStorage !== "undefined" &&
@@ -230,12 +265,13 @@ function ensureLiveSocket() {
   ) return;
   const connect = () => {
     reconnectTimer = null;
-    if (socket) return;
+    if (socket || (typeof document !== "undefined" && document.hidden)) return;
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     try {
       const next = new WebSocket(`${protocol}//${window.location.host}/api/ws`);
       socket = next;
       next.onmessage = (event) => {
+        if (socket !== next) return;
         try {
           if (acceptSnapshot(JSON.parse(String(event.data)))) {
             liveSnapshotAt = Date.now();
@@ -248,10 +284,11 @@ function ensureLiveSocket() {
       next.onerror = () => next.close();
       next.onclose = () => {
         if (socket === next) socket = null;
+        if (document.hidden) return;
         if (reconnectTimer == null) reconnectTimer = window.setTimeout(connect, 5_000);
       };
     } catch {
-      if (reconnectTimer == null) reconnectTimer = window.setTimeout(connect, 5_000);
+      if (!document.hidden && reconnectTimer == null) reconnectTimer = window.setTimeout(connect, 5_000);
     }
   };
   connect();

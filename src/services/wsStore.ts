@@ -781,7 +781,7 @@ function applyNodeInfo(nodes: NodeInfo[]) {
 }
 
 async function refreshLatestStatus() {
-  if (refreshInFlight || state.order.length === 0) return;
+  if (refreshInFlight || state.order.length === 0 || (typeof document !== "undefined" && document.hidden)) return;
   if (scrollActive) {
     refreshDeferredWhileScrolling = true;
     return;
@@ -863,9 +863,10 @@ let liveStatusTimer: number | null = null;
 let nodeInfoTimer: number | null = null;
 let unsubscribeLiveSnapshots: (() => void) | null = null;
 let pendingLiveSnapshot: MonitorNode[] | null = null;
+let visibilityListenerInstalled = false;
 
 function requestSnapshotRefresh() {
-  if (!started) return;
+  if (!started || (typeof document !== "undefined" && document.hidden)) return;
   if (scrollActive) {
     refreshDeferredWhileScrolling = true;
     return;
@@ -892,23 +893,70 @@ function ensureStarted() {
   });
 
   ensureScrollTrackingStarted();
-  void bootstrap();
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleStoreVisibilityChange);
+    visibilityListenerInstalled = true;
+  }
+  if (typeof document === "undefined" || !document.hidden) {
+    void bootstrap();
+    startRefreshTimers();
+  }
+}
+
+function startRefreshTimers() {
+  if (!started || (typeof document !== "undefined" && document.hidden)) return;
   // WS snapshots drive live updates; this timer only recovers a stale/broken stream.
-  liveStatusTimer = window.setInterval(() => {
-    if (hasFreshLiveSnapshot()) return;
-    if (!hydrated) {
-      if (bootstrapSkipTicks > 0) {
-        bootstrapSkipTicks -= 1;
+  if (liveStatusTimer == null) {
+    liveStatusTimer = window.setInterval(() => {
+      if (hasFreshLiveSnapshot()) return;
+      if (!hydrated) {
+        if (bootstrapSkipTicks > 0) {
+          bootstrapSkipTicks -= 1;
+          return;
+        }
+        void bootstrap();
         return;
       }
-      void bootstrap();
-      return;
-    }
-    void refreshLatestStatus();
-  }, LIVE_STATUS_REFRESH_INTERVAL_MS);
-  nodeInfoTimer = window.setInterval(() => {
-    void syncNodeInfo().catch(() => {});
-  }, NODE_INFO_REFRESH_INTERVAL_MS);
+      void refreshLatestStatus();
+    }, LIVE_STATUS_REFRESH_INTERVAL_MS);
+  }
+  if (nodeInfoTimer == null) {
+    nodeInfoTimer = window.setInterval(() => {
+      void syncNodeInfo().catch(() => {});
+    }, NODE_INFO_REFRESH_INTERVAL_MS);
+  }
+}
+
+function stopRefreshTimers() {
+  if (liveStatusTimer != null) {
+    window.clearInterval(liveStatusTimer);
+    liveStatusTimer = null;
+  }
+  if (nodeInfoTimer != null) {
+    window.clearInterval(nodeInfoTimer);
+    nodeInfoTimer = null;
+  }
+  liveStatusController?.abort();
+  nodeInfoController?.abort();
+  if (scrollIdleTimer != null) {
+    window.clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = null;
+  }
+  scrollActive = false;
+  refreshDeferredWhileScrolling = false;
+}
+
+function handleStoreVisibilityChange() {
+  if (!started) return;
+  if (document.hidden) {
+    stopRefreshTimers();
+    return;
+  }
+  startRefreshTimers();
+  // Wait for requests aborted on hide before starting the recovery bootstrap.
+  void Promise.resolve(nodeInfoPromise).catch(() => {}).finally(() => {
+    if (started && !document.hidden) void bootstrap();
+  });
 }
 
 export function retainStore() {
@@ -933,6 +981,10 @@ export function retainStore() {
 }
 
 function stopStore() {
+  if (visibilityListenerInstalled && typeof document !== "undefined") {
+    document.removeEventListener("visibilitychange", handleStoreVisibilityChange);
+    visibilityListenerInstalled = false;
+  }
   unsubscribeLiveSnapshots?.();
   unsubscribeLiveSnapshots = null;
   pendingLiveSnapshot = null;
@@ -944,18 +996,7 @@ function stopStore() {
   liveStatusController = null;
   nodeInfoController?.abort();
   nodeInfoController = null;
-  if (liveStatusTimer != null) {
-    window.clearInterval(liveStatusTimer);
-    liveStatusTimer = null;
-  }
-  if (nodeInfoTimer != null) {
-    window.clearInterval(nodeInfoTimer);
-    nodeInfoTimer = null;
-  }
-  if (scrollIdleTimer != null) {
-    window.clearTimeout(scrollIdleTimer);
-    scrollIdleTimer = null;
-  }
+  stopRefreshTimers();
   if (scrollTrackingStarted) {
     window.removeEventListener("scroll", markScrollActivity);
     scrollTrackingStarted = false;

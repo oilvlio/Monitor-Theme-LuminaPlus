@@ -23,6 +23,8 @@ function node(cpu = 10) {
 
 describe("live snapshot delivery", () => {
   let events: EventTarget;
+  let documentEvents: EventTarget;
+  let pageHidden: boolean;
   let fetchMock: ReturnType<typeof vi.fn>;
   beforeEach(() => {
     vi.resetModules();
@@ -30,6 +32,10 @@ describe("live snapshot delivery", () => {
     vi.setSystemTime(new Date("2026-11-27T00:00:00Z"));
     LiveSocket.instances = [];
     events = new EventTarget();
+    documentEvents = new EventTarget();
+    pageHidden = false;
+    Object.defineProperty(documentEvents, "hidden", { configurable: true, get: () => pageHidden });
+    vi.stubGlobal("document", documentEvents);
     vi.stubGlobal("WebSocket", LiveSocket);
     vi.stubGlobal("window", {
       location: { protocol: "https:", host: "fixture.test" },
@@ -43,6 +49,10 @@ describe("live snapshot delivery", () => {
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
   async function settle() { await vi.advanceTimersByTimeAsync(0); }
+  function setPageHidden(hidden: boolean) {
+    pageHidden = hidden;
+    documentEvents.dispatchEvent(new Event("visibilitychange"));
+  }
 
   it("applies WS metrics immediately between timer ticks without an HTTP request", async () => {
     const store = await import("@/services/wsStore");
@@ -86,6 +96,27 @@ describe("live snapshot delivery", () => {
     expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
     LiveSocket.instances[0].frame([node(63)]); await settle();
     expect(store.getNodeMetricsSnapshot("1")?.cpuPct).toBe(63);
+    stop(); await settle();
+  });
+
+  it("closes the live WS and pauses fallback polling while hidden, then reconnects when visible", async () => {
+    const store = await import("@/services/wsStore");
+    const stop = store.retainStore();
+    await settle();
+    const firstSocket = LiveSocket.instances[0];
+    expect(firstSocket).toBeDefined();
+    const callsBeforeHide = fetchMock.mock.calls.length;
+
+    setPageHidden(true);
+    expect(firstSocket.readyState).toBe(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(LiveSocket.instances).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(callsBeforeHide);
+
+    setPageHidden(false);
+    await settle();
+    expect(LiveSocket.instances).toHaveLength(2);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeHide);
     stop(); await settle();
   });
 
