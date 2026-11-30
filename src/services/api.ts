@@ -196,13 +196,34 @@ let cachedAt = 0;
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let viewerRenewTimer: number | null = null;
+
+// 标签页隐藏后先保留观看连接 30 秒再断开：短暂切到别的标签页不会立刻掉线，
+// 真的离开了就正常断开，由服务端按保持时长把 Agent 切回 idle 上报。
+const HIDDEN_GRACE_MS = 30_000;
+let hiddenGraceTimer: number | null = null;
+
+function clearHiddenGraceTimer() {
+  if (hiddenGraceTimer != null) {
+    window.clearTimeout(hiddenGraceTimer);
+    hiddenGraceTimer = null;
+  }
+}
+
+function scheduleHiddenGraceClose() {
+  clearHiddenGraceTimer();
+  hiddenGraceTimer = window.setTimeout(() => {
+    hiddenGraceTimer = null;
+    if (document.hidden) pauseLiveSocket();
+  }, HIDDEN_GRACE_MS);
+}
+
 function stopViewerRenewal() {
   if (viewerRenewTimer != null) window.clearTimeout(viewerRenewTimer);
   viewerRenewTimer = null;
 }
 function renewViewer(next: WebSocket) {
   stopViewerRenewal();
-  if (socket !== next || next.readyState !== WebSocket.OPEN || document.hidden) return;
+  if (socket !== next || next.readyState !== WebSocket.OPEN) return;
   try { next.send(JSON.stringify({ type: "viewer_renew" })); } catch { return; }
   viewerRenewTimer = window.setTimeout(() => renewViewer(next), 30_000);
 }
@@ -234,6 +255,7 @@ function acceptSnapshot(payload: unknown) {
 }
 
 function pauseLiveSocket() {
+  clearHiddenGraceTimer();
   stopViewerRenewal();
   if (typeof window !== "undefined" && reconnectTimer != null) {
     window.clearTimeout(reconnectTimer);
@@ -254,9 +276,10 @@ function pauseLiveSocket() {
 
 function handleLiveSocketVisibilityChange() {
   if (document.hidden) {
-    pauseLiveSocket();
+    scheduleHiddenGraceClose();
     return;
   }
+  clearHiddenGraceTimer();
   ensureLiveSocket();
 }
 
@@ -267,7 +290,8 @@ function ensureLiveSocket() {
     visibilityListenerInstalled = true;
   }
   if (typeof document !== "undefined" && document.hidden) {
-    pauseLiveSocket();
+    // 隐藏时不要新建连接，但也不要拆掉已有的连接——宽限期由
+    // handleLiveSocketVisibilityChange 负责计时。
     return;
   }
   if (socket) return;

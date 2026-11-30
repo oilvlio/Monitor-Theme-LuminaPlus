@@ -102,7 +102,7 @@ describe("live snapshot delivery", () => {
     stop(); await settle();
   });
 
-  it("closes the live WS and pauses fallback polling while hidden, then reconnects when visible", async () => {
+  it("keeps the live WS open for a grace period while hidden, then closes and pauses polling", async () => {
     const store = await import("@/services/wsStore");
     const stop = store.retainStore();
     await settle();
@@ -111,6 +111,12 @@ describe("live snapshot delivery", () => {
     const callsBeforeHide = fetchMock.mock.calls.length;
 
     setPageHidden(true);
+    expect(firstSocket.readyState).toBe(1);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(firstSocket.readyState).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(callsBeforeHide);
+
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(firstSocket.readyState).toBe(3);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(LiveSocket.instances).toHaveLength(1);
@@ -123,17 +129,44 @@ describe("live snapshot delivery", () => {
     stop(); await settle();
   });
 
-  it("renews only the current visible socket and cancels renewal on hide and close", async () => {
+  it("reuses the same socket when the page becomes visible within the grace period", async () => {
+    const store = await import("@/services/wsStore");
+    const stop = store.retainStore();
+    await settle();
+    const firstSocket = LiveSocket.instances[0];
+
+    setPageHidden(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    setPageHidden(false);
+    await settle();
+
+    expect(firstSocket.readyState).toBe(1);
+    expect(LiveSocket.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(firstSocket.readyState).toBe(1);
+    stop(); await settle();
+  });
+
+  it("renews the current socket and stops renewal after the hidden grace close", async () => {
     const api = await import("@/services/api");
     await api.getNodes();
     const first = LiveSocket.instances[0];
     first.onopen?.();
     expect(first.sent.map(value => JSON.parse(value))).toEqual([{ type: "viewer_renew" }]);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(first.sent).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(15_000);
     setPageHidden(true);
-    await vi.advanceTimersByTimeAsync(120_000);
+    // 宽限期内仍在续租，服务端的观看租约不会先过期。
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(first.sent).toHaveLength(2);
+    expect(first.readyState).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(first.readyState).toBe(3);
+    const sentAfterClose = first.sent.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(first.sent).toHaveLength(sentAfterClose);
+
     setPageHidden(false);
     const second = LiveSocket.instances[1];
     second.onopen?.();
