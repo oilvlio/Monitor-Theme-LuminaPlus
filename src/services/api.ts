@@ -195,6 +195,17 @@ let cachedNodes: MonitorNode[] = [];
 let cachedAt = 0;
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
+let viewerRenewTimer: number | null = null;
+function stopViewerRenewal() {
+  if (viewerRenewTimer != null) window.clearTimeout(viewerRenewTimer);
+  viewerRenewTimer = null;
+}
+function renewViewer(next: WebSocket) {
+  stopViewerRenewal();
+  if (socket !== next || next.readyState !== WebSocket.OPEN || document.hidden) return;
+  try { next.send(JSON.stringify({ type: "viewer_renew" })); } catch { return; }
+  viewerRenewTimer = window.setTimeout(() => renewViewer(next), 30_000);
+}
 let liveSnapshotAt = 0;
 let snapshotRevision = 0;
 let visibilityListenerInstalled = false;
@@ -223,6 +234,7 @@ function acceptSnapshot(payload: unknown) {
 }
 
 function pauseLiveSocket() {
+  stopViewerRenewal();
   if (typeof window !== "undefined" && reconnectTimer != null) {
     window.clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -234,6 +246,7 @@ function pauseLiveSocket() {
   // A hidden page is no longer an active Monitor viewer. Suppress the normal
   // close/reconnect path before closing so it cannot reconnect unseen.
   current.onclose = null;
+  current.onopen = null;
   current.onerror = null;
   current.onmessage = null;
   current.close();
@@ -270,6 +283,7 @@ function ensureLiveSocket() {
     try {
       const next = new WebSocket(`${protocol}//${window.location.host}/api/ws`);
       socket = next;
+      next.onopen = () => renewViewer(next);
       next.onmessage = (event) => {
         if (socket !== next) return;
         try {
@@ -283,7 +297,9 @@ function ensureLiveSocket() {
       };
       next.onerror = () => next.close();
       next.onclose = () => {
-        if (socket === next) socket = null;
+        if (socket !== next) return;
+        stopViewerRenewal();
+        socket = null;
         if (document.hidden) return;
         if (reconnectTimer == null) reconnectTimer = window.setTimeout(connect, 5_000);
       };

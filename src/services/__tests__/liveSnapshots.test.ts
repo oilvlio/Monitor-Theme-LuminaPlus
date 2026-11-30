@@ -4,6 +4,9 @@ class LiveSocket {
   static OPEN = 1;
   static instances: LiveSocket[] = [];
   readyState = 1;
+  onopen: (() => void) | null = null;
+  sent: string[] = [];
+  send(value: string) { this.sent.push(value); }
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -118,6 +121,26 @@ describe("live snapshot delivery", () => {
     expect(LiveSocket.instances).toHaveLength(2);
     expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeHide);
     stop(); await settle();
+  });
+
+  it("renews only the current visible socket and cancels renewal on hide and close", async () => {
+    const api = await import("@/services/api");
+    await api.getNodes();
+    const first = LiveSocket.instances[0];
+    first.onopen?.();
+    expect(first.sent.map(value => JSON.parse(value))).toEqual([{ type: "viewer_renew" }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(first.sent).toHaveLength(2);
+    setPageHidden(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(first.sent).toHaveLength(2);
+    setPageHidden(false);
+    const second = LiveSocket.instances[1];
+    second.onopen?.();
+    expect(second.sent).toHaveLength(1);
+    second.close();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(second.sent).toHaveLength(1);
   });
 
   it("does not let an older HTTP response overwrite a WS snapshot", async () => {
