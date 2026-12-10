@@ -248,7 +248,7 @@ function MiniFlow({
           title="实时下行"
         />
       </div>
-      <div className="mini-node-flow-group" aria-label="本月流量">
+      <div className="mini-node-flow-group" aria-label="账期流量">
         <MiniFlowRow
           icon={<ArrowUp size={12} strokeWidth={2.2} />}
           value={formatBytes(node.trafficUp)}

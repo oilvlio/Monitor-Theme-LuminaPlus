@@ -61,6 +61,7 @@ export const NodeInfoSchema = z
     public_remark: looseString.default(""),
     traffic_limit: looseNumber.default(0),
     traffic_limit_type: looseString.default(""),
+    traffic_reset_day: looseNumber.optional(),
     ipv4: looseString.default(""),
     ipv6: looseString.default(""),
     created_at: looseString.default(""),
@@ -76,7 +77,7 @@ export interface NodeRealtime {
   swap: { total: number; used: number };
   load: { load1: number; load5: number; load15: number };
   disk: { total: number; used: number };
-  network: { up: number; down: number; totalUp: number; totalDown: number };
+  network: { up: number; down: number; totalUp: number; totalDown: number; monthUp?: number; monthDown?: number };
   connections: { tcp: number; udp: number };
   uptime: number;
   process: number;
@@ -99,6 +100,8 @@ export interface NodeMetrics {
   netDown: number;
   trafficUp: number;
   trafficDown: number;
+  monthUp?: number;
+  monthDown?: number;
   uptime: number;
   load1: number;
   load5: number;
@@ -156,7 +159,7 @@ export interface ThemeSettings {
   >;
   costRateApiUrl?: string;
   enableBackgroundImage?: boolean;
-  backgroundMediaType?: "image" | "video";
+  backgroundMediaType?: "image" | "video" | "pond";
   backgroundImage?: string;
   backgroundImageMobile?: string;
   backgroundVideo?: string;
@@ -260,6 +263,7 @@ export const PingRecordSchema = z
     client: z.string().default(""),
     count: z.number().optional(),
     loss: z.number().nullable().optional(),
+    raw: z.boolean().optional(),
   })
   .passthrough();
 
@@ -299,6 +303,8 @@ export interface PingRecordsResponse {
   windowLoss?: Record<number, number>;
   /** 新 metric API 实际采用的聚合间隔，用于图表正确识别长区间连续点。 */
   intervalSeconds?: number;
+  /** Monitor history response's aggregate bucket width; not the probe interval. */
+  stepSeconds?: number;
   rangeStartMs?: number;
   rangeEndMs?: number;
   /** 新 metric API 返回的服务端区间统计；旧后端回退时不存在。 */

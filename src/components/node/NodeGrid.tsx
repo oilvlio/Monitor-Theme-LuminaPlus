@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleDollarSign } from "lucide-react";
@@ -53,6 +53,12 @@ import { NodeListView } from "./NodeListView";
 import { RenewalReminder } from "./RenewalReminder";
 import { canViewCosts, type NodeViewMode } from "@/utils/themeSettings";
 import type { RenewalReminderSource } from "@/utils/renewalReminder";
+
+const HomeTaskPingPanel = lazy(() =>
+  import("@/components/home/HomeTaskPingPanel").then((module) => ({
+    default: module.HomeTaskPingPanel,
+  })),
+);
 
 // 卡片视图网格密度；列表档由独立组件布局。
 const GRID_LAYOUT: Record<NodeViewMode, { className: string; minColumnWidth: number }> = {
@@ -253,7 +259,7 @@ function HomeOverviewCards({
 
       <article className="overview-card" data-metric="traffic">
         <div className="overview-card-head">
-          <span className="overview-card-label">本月流量</span>
+          <span className="overview-card-label" title="按自然月（UTC）统计的本月流量">本月流量</span>
           <Link
             to="/traffic"
             className="overview-card-action"
@@ -443,6 +449,9 @@ export function NodeGrid() {
     let offlineNodes = 0;
     let trafficUp = 0;
     let trafficDown = 0;
+    let monthUp = 0;
+    let monthDown = 0;
+    let allHaveNaturalMonth = visibleNodes.length > 0;
     let netUp = 0;
     let netDown = 0;
     for (const node of visibleNodes) {
@@ -450,6 +459,18 @@ export function NodeGrid() {
       else if (node.online === false) offlineNodes += 1;
       trafficUp += node.trafficUp;
       trafficDown += node.trafficDown;
+      if (
+        allHaveNaturalMonth &&
+        typeof node.monthUp === "number" &&
+        Number.isFinite(node.monthUp) &&
+        typeof node.monthDown === "number" &&
+        Number.isFinite(node.monthDown)
+      ) {
+        monthUp += node.monthUp;
+        monthDown += node.monthDown;
+      } else {
+        allHaveNaturalMonth = false;
+      }
       netUp += node.netUp;
       netDown += node.netDown;
     }
@@ -458,8 +479,8 @@ export function NodeGrid() {
       totalNodes: visibleNodes.length,
       onlineNodes,
       offlineNodes,
-      trafficUp,
-      trafficDown,
+      trafficUp: allHaveNaturalMonth ? monthUp : trafficUp,
+      trafficDown: allHaveNaturalMonth ? monthDown : trafficDown,
       netUp,
       netDown,
     };
@@ -753,6 +774,9 @@ export function NodeGrid() {
           onSelectRegion={setSelectedRegion}
         />
       )}
+      <Suspense fallback={null}>
+        <HomeTaskPingPanel nodeUuids={orderedUuids} />
+      </Suspense>
       {isList ? (
         <NodeListView uuids={orderedUuids} showCosts={costsVisible} />
       ) : showTrafficPopover ? (

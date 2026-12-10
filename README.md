@@ -4,7 +4,7 @@ LuminaPlus 是为 [monitor](https://github.com/monitor-probe/monitor) 移植的�
 
 本项目基于 [Komari-Theme-LuminaPlus](https://github.com/shanyang242/Komari-Theme-LuminaPlus) 移植，并继续遵循 MIT 许可证。
 
-维护仓库与发布地址：[kure29/Monitor-Theme-LuminaPlus](https://github.com/kure29/Monitor-Theme-LuminaPlus)
+维护仓库与发布地址：[oilvlio/Monitor-Theme-LuminaPlus](https://github.com/oilvlio/Monitor-Theme-LuminaPlus)
 
 ![Monitor Theme LuminaPlus 预览](docs/images/monitor-theme-preview.png)
 
@@ -17,7 +17,7 @@ LuminaPlus 是为 [monitor](https://github.com/monitor-probe/monitor) 移植的�
 - 多探测点 Ping 延迟与丢包历史图表
 - 今日流量、速率历史和峰值统计
 - 费用、账单周期、到期时间和资产统计
-- 国家地区筛选、亮色/暗色外观、背景图片、桌面视频和环境动效
+- 国家地区筛选、亮色/暗色外观、背景图片、桌面视频、锦鲤水塘和环境动效
 - 桌面、平板和移动端布局
 
 ## 当前限制
@@ -84,9 +84,12 @@ preview.png
 
 后台卡片上的作者、版本和「源码」链接都来自 `theme.json`；卡片右侧的刷新按钮会读取
 `url` 指向仓库的最新 release，从中取 `theme.tar.gz` 更新（版本号与 release tag 相同则跳过）。
-发布新版本：改 `theme.json` 与 `package.json` 的 `version`，提交后推送 `vX.Y.Z` tag，
-`.github/workflows/release.yml` 会自动打包并创建 release。
-tag 必须与 `version` 一致（`v1.2.3` 对 `1.2.3`），否则工作流会直接失败、不发布。
+发布新版本：在 GitHub Actions 里手动运行 `release` 工作流，填入版本号（如 `0.2.20`，
+也可以写 `v0.2.20`；留空则自动在当前版本上 +1 patch）。工作流会自动同步
+`package.json`、`package-lock.json` 与 `theme.json` 的版本，提交 `chore: release X.Y.Z`
+并推回默认分支，然后打 tag、打包并创建 release，不用再手动改这几个 JSON 文件。
+仍然可以手动推送 `vX.Y.Z` tag 触发发布，这时 tag 必须与两处 `version` 一致
+（`v1.2.3` 对 `1.2.3`），否则工作流会直接失败、不发布。
 
 也可以手动解压到 hub 的主题目录：
 
@@ -106,6 +109,14 @@ tag 必须与 `version` 一致（`v1.2.3` 对 `1.2.3`），否则工作流会直
 
 桌面端与移动端背景图互为回退：只填一侧时另一侧使用同一张图，同一个背景在手机和电脑上都会生效；
 两端都填则各用各的。
+
+### 锦鲤水塘（内置动画背景）
+
+背景类型选「锦鲤水塘」即可启用内置的 ASCII 锦鲤动画背景（引擎来自
+`src/vendor/ascii-pond/`，MIT 许可）：锦鲤以字形瓦片绘制，游在背景图/纯色之上、卡片内容
+之下，桌面与手机都会渲染（手机自动降低鱼数、帧率和 DPR），系统减少动态效果或开启省流量
+时自动停止。点击空白水面可以投喂；已配置的背景图会垫在水塘下方继续生效，缩放方式与
+对齐位置对水塘不生效。
 
 ### 背景遮罩（压暗/提亮背景，保护眼睛）
 
@@ -153,6 +164,7 @@ tag 必须与 `version` 一致（`v1.2.3` 对 `1.2.3`），否则工作流会直
 
 - [shanyang242/Komari-Theme-LuminaPlus](https://github.com/shanyang242/Komari-Theme-LuminaPlus)
 - [stqfdyr/komari-theme-Lumina](https://github.com/stqfdyr/komari-theme-Lumina)
+- [stqfdyr/ascii-pond](https://github.com/stqfdyr/ascii-pond)（锦鲤水塘背景的 ASCII 引擎）
 - [monitor-probe/monitor](https://github.com/monitor-probe/monitor)
 - [monitor-probe/monitor-theme-default](https://github.com/monitor-probe/monitor-theme-default)
 

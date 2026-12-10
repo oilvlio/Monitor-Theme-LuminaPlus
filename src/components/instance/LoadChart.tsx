@@ -10,7 +10,7 @@ import {
 } from "react";
 import UplotReact from "uplot-react";
 import type uPlot from "uplot";
-import { ArrowDown, ArrowUp, Cpu, Gauge, HardDrive, MemoryStick, Network, RefreshCw, Workflow } from "lucide-react";
+import { ArrowDown, ArrowUp, Cpu, Gauge, HardDrive, Maximize2, MemoryStick, Minimize2, Network, RefreshCw, Workflow } from "lucide-react";
 import { useLoadRecords } from "@/hooks/useRecords";
 import { useNodeMeta, useNodeMetrics } from "@/hooks/useNode";
 import { InstancePanel, InstanceChartLoading } from "./InstancePanel";
@@ -20,6 +20,12 @@ import {
   createTimeAxisFormatter,
   formatChartCoverageTime,
   getAxisColors,
+  getAxisTicks,
+  getCountAxisRange,
+  getDiskPercentAxisRange,
+  getNetworkAxisRange,
+  getPercentAxisRange,
+  getTimeAxisSpace,
   toChartSeconds,
   useResponsiveChartSize,
   type ChartTooltipState,
@@ -36,6 +42,24 @@ import { resolveLoadRecordTotals } from "@/utils/loadMetrics";
 import { usePreferences } from "@/hooks/usePreferences";
 import type { LoadRecord, NodeMetrics } from "@/types/models";
 
+type AxisKind = "percent" | "disk-percent" | "network" | "count";
+
+const EXPANDED_TICK_COUNT = 5;
+const EXPANDED_NETWORK_VISIBLE_TICKS = 4;
+
+// 普通模式统一为 3 个可见刻度档位；放大后合理增加 1~2 个刻度档位。
+function getYAxisSplits(axisKind: AxisKind, expanded: boolean): uPlot.Axis.Splits {
+  const targetCount = expanded ? EXPANDED_TICK_COUNT : 3;
+  if (axisKind === "network") {
+    const networkSplits = expanded ? EXPANDED_NETWORK_VISIBLE_TICKS + 1 : 4;
+    return (_self, _axisIdx, min, max) => getAxisTicks(min, max, false, networkSplits);
+  }
+  if (axisKind === "count") {
+    return (_self, _axisIdx, min, max) => getAxisTicks(min, max, true, targetCount);
+  }
+  return (_self, _axisIdx, min, max) => getAxisTicks(min, max, false, targetCount);
+}
+
 const LOAD_HISTORY_SAMPLE_LIMIT = 360;
 const LOAD_HISTORY_RENDER_LIMIT = 720;
 const REALTIME_HISTORY_SEED_LIMIT = 120;
@@ -47,6 +71,21 @@ const MEMORY_KEYS = ["ram", "swap"];
 const MEMORY_COLORS = [CHART_PALETTE.memory, CHART_PALETTE.warning];
 const DISK_KEYS = ["disk"];
 const DISK_COLORS = [CHART_PALETTE.disk];
+
+function getYAxisRange(axisKind: AxisKind, expanded: boolean): uPlot.Scale.Range {
+  const tickCount = expanded ? EXPANDED_TICK_COUNT : 3;
+  if (axisKind === "percent") {
+    return (_self, min, max) => getPercentAxisRange(min, max, tickCount);
+  }
+  if (axisKind === "disk-percent") {
+    return (_self, min, max) => getDiskPercentAxisRange(min, max, tickCount);
+  }
+  if (axisKind === "network") {
+    const visibleTicks = expanded ? EXPANDED_NETWORK_VISIBLE_TICKS : 3;
+    return (_self, min, max) => getNetworkAxisRange(min, max, visibleTicks);
+  }
+  return (_self, min, max) => getCountAxisRange(min, max, tickCount);
+}
 const NETWORK_KEYS = ["netIn", "netOut"];
 const NETWORK_COLORS = [CHART_PALETTE.success, CHART_PALETTE.cpu];
 const CONNECTION_KEYS = ["connections", "udp"];
@@ -161,14 +200,16 @@ function formatPercentAxisValue(value: number, min: number, max: number) {
   return `${Math.round(value)}%`;
 }
 
+function formatDiskPercentAxisValue(value: number) {
+  return `${Math.round(value)}%`;
+}
+
 function formatNetworkAxisValue(value: number) {
   if (!Number.isFinite(value) || value <= 0) return "";
   return formatTrafficRateLabel(value);
 }
 
-function formatCountAxisValue(value: number, min: number, max: number) {
-  const span = Math.abs(max - min);
-  if (span < 10) return value.toFixed(1);
+function formatCountAxisValue(value: number) {
   return `${Math.round(value)}`;
 }
 
@@ -184,7 +225,9 @@ function buildBaseOptions({
   spanGaps,
   axisKind,
   axisSize = 52,
+  expanded = false,
   xRange,
+  yRange,
 }: {
   title: string;
   keys: string[];
@@ -192,9 +235,11 @@ function buildBaseOptions({
   resolvedAppearance: "light" | "dark";
   rangeHours: number;
   spanGaps?: boolean;
-  axisKind: "percent" | "network" | "count";
+  axisKind: AxisKind;
   axisSize?: number;
+  expanded?: boolean;
   xRange?: [number, number] | null;
+  yRange?: uPlot.Scale.Range;
 }): Omit<uPlot.Options, "width" | "height"> {
   const isDark = resolvedAppearance === "dark";
   const { grid, text } = getAxisColors(isDark);
@@ -205,13 +250,14 @@ function buildBaseOptions({
     legend: { show: false },
     scales: {
       x: xRange ? { time: true, auto: false, range: () => xRange } : { time: true },
-      y: { auto: true },
+      y: { auto: true, range: yRange ?? getYAxisRange(axisKind, expanded) },
     },
     axes: [
       {
         stroke: text,
         grid: { stroke: grid, width: 1 },
         ticks: { stroke: grid },
+        space: getTimeAxisSpace(rangeHours),
         size: rangeHours >= 72 ? 38 : 34,
         values: createTimeAxisFormatter(rangeHours),
       },
@@ -220,14 +266,16 @@ function buildBaseOptions({
         grid: { stroke: grid, width: 1 },
         ticks: { stroke: grid },
         size: axisSize,
+        splits: getYAxisSplits(axisKind, expanded),
         values: (self, splits) => {
           const min = Number(self.scales.y.min ?? 0);
           const max = Number(self.scales.y.max ?? 0);
           return splits.map((value) => {
-            if (value === 0 && axisKind !== "percent") return "";
+            if (value === 0 && axisKind === "network") return "";
             if (axisKind === "network") return formatNetworkAxisValue(value);
+            if (axisKind === "disk-percent") return formatDiskPercentAxisValue(value);
             if (axisKind === "percent") return formatPercentAxisValue(value, min, max);
-            return formatCountAxisValue(value, min, max);
+            return formatCountAxisValue(value);
           });
         },
       },
@@ -269,7 +317,10 @@ const ChartCard = memo(function ChartCard({
   spanGaps,
   axisKind,
   axisSize,
+  expanded = false,
+  onToggleExpand,
   xRange,
+  yRange,
 }: {
   icon: ReactNode;
   title: string;
@@ -283,12 +334,16 @@ const ChartCard = memo(function ChartCard({
   rangeHours: number;
   unit?: string;
   spanGaps?: boolean;
-  axisKind: "percent" | "network" | "count";
+  axisKind: AxisKind;
   axisSize?: number;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   xRange?: [number, number] | null;
+  yRange?: uPlot.Scale.Range;
 }) {
-  const { w, h, ref: chartSizeRef } = useResponsiveChartSize("grid");
+  const { w, h, ref: chartSizeRef } = useResponsiveChartSize(expanded ? "wide" : "grid");
   const dataRef = useRef<uPlot.AlignedData>([[]]);
+  const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const [tooltip, setTooltip] = useState<ChartTooltipState>({
     show: false,
     left: 0,
@@ -311,9 +366,11 @@ const ChartCard = memo(function ChartCard({
         spanGaps,
         axisKind,
         axisSize,
+        expanded,
         xRange,
+        yRange,
       }),
-    [axisKind, axisSize, colors, keys, rangeHours, resolvedAppearance, spanGaps, title, xRange],
+    [axisKind, axisSize, colors, expanded, keys, rangeHours, resolvedAppearance, spanGaps, title, xRange, yRange],
   );
 
   const enhancedOptions = useMemo<Omit<uPlot.Options, "width" | "height">>(() => {
@@ -349,15 +406,49 @@ const ChartCard = memo(function ChartCard({
     [enhancedOptions, w, h],
   );
 
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    pointerDownRef.current = { x: event.clientX, y: event.clientY };
+  };
+
+  const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!onToggleExpand) return;
+    const start = pointerDownRef.current;
+    pointerDownRef.current = null;
+    if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5) {
+      return;
+    }
+    onToggleExpand();
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!onToggleExpand) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onToggleExpand();
+    }
+  };
+
   return (
     <div
-      className="instance-chart-card"
+      className={expanded ? "instance-chart-card is-expanded" : "instance-chart-card"}
       style={{ "--chart-accent": colors[0] } as CSSProperties}
+      role={onToggleExpand ? "button" : undefined}
+      tabIndex={onToggleExpand ? 0 : undefined}
+      aria-expanded={onToggleExpand ? expanded : undefined}
+      aria-label={onToggleExpand ? `${title}图表，点击${expanded ? "缩小" : "放大"}` : undefined}
+      onPointerDown={handlePointerDown}
+      onClick={handleClick}
+      onKeyDown={handleKeyDown}
     >
       <header className="instance-chart-card-head">
         <div className="instance-panel-subhead">
           {icon}
           <span>{title}</span>
+          {onToggleExpand && (
+            <span className="instance-chart-zoom-hint" aria-hidden="true">
+              {expanded ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            </span>
+          )}
         </div>
         <div className="instance-series-stats">
           <span className="tabular">{value}</span>
@@ -366,7 +457,7 @@ const ChartCard = memo(function ChartCard({
       </header>
       <div ref={chartSizeRef} className="instance-uplot-wrap">
         <UplotReact
-          key={`${uuid}-${rangeHours}`}
+          key={`${uuid}-${rangeHours}-${expanded ? "wide" : "grid"}`}
           options={chartOptions}
           data={data}
           resetScales={rangeHours === 0}
@@ -398,6 +489,7 @@ export function LoadChart({
   const { resolvedAppearance } = usePreferences();
   const [realtimePoints, setRealtimePoints] = useState<ChartPoint[]>([]);
   const [connectNulls, setConnectNulls] = useState(false);
+  const [expandedChart, setExpandedChart] = useState<string | null>(null);
   const totalFallbacks = useMemo(
     () => ({
       ramTotal: meta?.mem_total,
@@ -420,6 +512,19 @@ export function LoadChart({
   useEffect(() => {
     setRealtimePoints([]);
   }, [hours, uuid]);
+
+  useEffect(() => {
+    setExpandedChart(null);
+  }, [uuid]);
+
+  useEffect(() => {
+    if (!expandedChart) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setExpandedChart(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expandedChart]);
 
   const historyRecords = useMemo<Array<{ record: LoadRecord; time: number }>>(
     () =>
@@ -562,159 +667,186 @@ export function LoadChart({
       }
       className="instance-chart-panel"
     >
-      <div className="instance-chart-grid">
-        <ChartCard
-          icon={<Cpu size={13} />}
-          title="CPU"
-          uuid={uuid}
-          value={
-            isRealtime && node
-              ? `${node.cpuPct.toFixed(2)}%`
-              : `${(points[points.length - 1]?.cpu ?? 0).toFixed(2)}%`
-          }
-          note="使用率"
-          points={points}
-          keys={CPU_KEYS}
-          colors={CPU_COLORS}
-          resolvedAppearance={resolvedAppearance}
-          rangeHours={hours}
-          unit="%"
-          spanGaps={connectNulls}
-          axisKind="percent"
-          xRange={requestedXRange}
-        />
-        <ChartCard
-          icon={<MemoryStick size={13} />}
-          title="内存"
-          uuid={uuid}
-          value={
-            isRealtime && node
-              ? `${formatBytes(node.ramUsed)} / ${formatBytes(node.ramTotal)}`
-              : latestHistoryRecord && latestHistoryTotals
-                ? `${formatBytes(latestHistoryRecord.ram)} / ${formatBytes(latestHistoryTotals.ramTotal)}`
-                : "—"
-          }
-          note={
-            isRealtime && node
-              ? node.swapTotal
-                ? `Swap ${formatBytes(node.swapUsed)} / ${formatBytes(node.swapTotal)}`
-                : "Swap 无"
-              : historyCapabilities?.swap === false
-                ? "Swap 历史不可用"
-                : latestHistoryRecord && latestHistoryTotals && latestHistoryTotals.swapTotal > 0
-                ? `Swap ${formatBytes(latestHistoryRecord.swap)} / ${formatBytes(latestHistoryTotals.swapTotal)}`
-                : "Swap 无"
-          }
-          points={points}
-          keys={MEMORY_KEYS}
-          colors={MEMORY_COLORS}
-          resolvedAppearance={resolvedAppearance}
-          rangeHours={hours}
-          unit="%"
-          spanGaps={connectNulls}
-          axisKind="percent"
-          xRange={requestedXRange}
-        />
-        <ChartCard
-          icon={<HardDrive size={13} />}
-          title="磁盘"
-          uuid={uuid}
-          value={
-            isRealtime && node
-              ? `${formatBytes(node.diskUsed)} / ${formatBytes(node.diskTotal)}`
-              : latestHistoryRecord && latestHistoryTotals
-                ? `${formatBytes(latestHistoryRecord.disk)} / ${formatBytes(latestHistoryTotals.diskTotal)}`
-                : "—"
-          }
-          note="已用空间"
-          points={points}
-          keys={DISK_KEYS}
-          colors={DISK_COLORS}
-          resolvedAppearance={resolvedAppearance}
-          rangeHours={hours}
-          unit="%"
-          spanGaps={connectNulls}
-          axisKind="percent"
-          xRange={requestedXRange}
-        />
-        <ChartCard
-          icon={<Network size={13} />}
-          title="网络"
-          uuid={uuid}
-          value={
-            isRealtime && node
-              ? `${formatTrafficRateLabel(node.netDown)} / ${formatTrafficRateLabel(node.netUp)}`
-              : latestHistoryRecord
-                ? `${formatTrafficRateLabel(latestHistoryRecord.net_in ?? 0)} / ${formatTrafficRateLabel(latestHistoryRecord.net_out ?? 0)}`
-                : "—"
-          }
-          note={historyCapabilities?.trafficTotals === false && !isRealtime
-            ? "仅提供速率历史"
-            : (
-              <span className="instance-overview-multi">
-                <span className="inline-flex items-center gap-1"><ArrowDown size={11} />{isRealtime && node ? formatBytes(node.trafficDown) : latestHistoryRecord ? formatBytes(latestHistoryRecord.net_total_down ?? 0) : "—"}</span>
-                <span className="inline-flex items-center gap-1"><ArrowUp size={11} />{isRealtime && node ? formatBytes(node.trafficUp) : latestHistoryRecord ? formatBytes(latestHistoryRecord.net_total_up ?? 0) : "—"}</span>
-              </span>
-            )}
-          points={points}
-          keys={NETWORK_KEYS}
-          colors={NETWORK_COLORS}
-          resolvedAppearance={resolvedAppearance}
-          rangeHours={hours}
-          spanGaps={connectNulls}
-          axisKind="network"
-          axisSize={78}
-          xRange={requestedXRange}
-        />
-        {(isRealtime || historyCapabilities?.connections !== false) && <ChartCard
-          icon={<Workflow size={13} />}
-          title="连接数"
-          uuid={uuid}
-          value={
-            isRealtime && node
-              ? `TCP ${node.connectionsTcp} / UDP ${node.connectionsUdp}`
-              : latestHistoryRecord
-                ? `TCP ${Math.round(latestHistoryRecord.connections ?? 0)} / UDP ${Math.round(latestHistoryRecord.connections_udp ?? 0)}`
-                : "—"
-          }
-          note="连接"
-          points={points}
-          keys={CONNECTION_KEYS}
-          colors={CONNECTION_COLORS}
-          resolvedAppearance={resolvedAppearance}
-          rangeHours={hours}
-          spanGaps={connectNulls}
-          axisKind="count"
-          xRange={requestedXRange}
-        />}
-        {(isRealtime || historyCapabilities?.process !== false) && <ChartCard
-          icon={<Gauge size={13} />}
-          title="进程"
-          uuid={uuid}
-          value={
-            isRealtime && node
-              ? node.process.toString()
-              : latestHistoryRecord
-                ? Math.round(latestHistoryRecord.process ?? 0).toString()
-                : "—"
-          }
-          note={
-            isRealtime && node
-              ? `负载 ${node.load1.toFixed(2)} | ${node.load5.toFixed(2)} | ${node.load15.toFixed(2)}`
-              : latestHistoryRecord
-                ? `负载 ${(latestHistoryRecord.load ?? 0).toFixed(2)}`
-                : "—"
-          }
-          points={points}
-          keys={PROCESS_KEYS}
-          colors={PROCESS_COLORS}
-          resolvedAppearance={resolvedAppearance}
-          rangeHours={hours}
-          spanGaps={connectNulls}
-          axisKind="count"
-          xRange={requestedXRange}
-        />}
-      </div>
+      {(() => {
+        const showConnections = isRealtime || historyCapabilities?.connections !== false;
+        const showProcess = isRealtime || historyCapabilities?.process !== false;
+        const activeExpanded =
+          expandedChart &&
+          ((expandedChart === "connections" && !showConnections) ||
+            (expandedChart === "process" && !showProcess))
+            ? null
+            : expandedChart;
+        const toggle = (key: string) =>
+          setExpandedChart((prev) => (prev === key ? null : key));
+
+        return (
+          <div className={activeExpanded ? "instance-chart-grid is-expanded" : "instance-chart-grid"}>
+            {(!activeExpanded || activeExpanded === "cpu") && <ChartCard
+              icon={<Cpu size={13} />}
+              title="CPU"
+              uuid={uuid}
+              value={
+                isRealtime && node
+                  ? `${node.cpuPct.toFixed(2)}%`
+                  : `${(points[points.length - 1]?.cpu ?? 0).toFixed(2)}%`
+              }
+              note="使用率"
+              points={points}
+              keys={CPU_KEYS}
+              colors={CPU_COLORS}
+              resolvedAppearance={resolvedAppearance}
+              rangeHours={hours}
+              unit="%"
+              spanGaps={connectNulls}
+              axisKind="percent"
+              expanded={activeExpanded === "cpu"}
+              onToggleExpand={() => toggle("cpu")}
+              xRange={requestedXRange}
+            />}
+            {(!activeExpanded || activeExpanded === "memory") && <ChartCard
+              icon={<MemoryStick size={13} />}
+              title="内存"
+              uuid={uuid}
+              value={
+                isRealtime && node
+                  ? `${formatBytes(node.ramUsed)} / ${formatBytes(node.ramTotal)}`
+                  : latestHistoryRecord && latestHistoryTotals
+                    ? `${formatBytes(latestHistoryRecord.ram)} / ${formatBytes(latestHistoryTotals.ramTotal)}`
+                    : "—"
+              }
+              note={
+                isRealtime && node
+                  ? node.swapTotal
+                    ? `Swap ${formatBytes(node.swapUsed)} / ${formatBytes(node.swapTotal)}`
+                    : "Swap 无"
+                  : historyCapabilities?.swap === false
+                    ? "Swap 历史不可用"
+                    : latestHistoryRecord && latestHistoryTotals && latestHistoryTotals.swapTotal > 0
+                    ? `Swap ${formatBytes(latestHistoryRecord.swap)} / ${formatBytes(latestHistoryTotals.swapTotal)}`
+                    : "Swap 无"
+              }
+              points={points}
+              keys={MEMORY_KEYS}
+              colors={MEMORY_COLORS}
+              resolvedAppearance={resolvedAppearance}
+              rangeHours={hours}
+              unit="%"
+              spanGaps={connectNulls}
+              axisKind="percent"
+              expanded={activeExpanded === "memory"}
+              onToggleExpand={() => toggle("memory")}
+              xRange={requestedXRange}
+            />}
+            {(!activeExpanded || activeExpanded === "disk") && <ChartCard
+              icon={<HardDrive size={13} />}
+              title="磁盘"
+              uuid={uuid}
+              value={
+                isRealtime && node
+                  ? `${formatBytes(node.diskUsed)} / ${formatBytes(node.diskTotal)}`
+                  : latestHistoryRecord && latestHistoryTotals
+                    ? `${formatBytes(latestHistoryRecord.disk)} / ${formatBytes(latestHistoryTotals.diskTotal)}`
+                    : "—"
+              }
+              note="已用空间"
+              points={points}
+              keys={DISK_KEYS}
+              colors={DISK_COLORS}
+              resolvedAppearance={resolvedAppearance}
+              rangeHours={hours}
+              unit="%"
+              spanGaps={connectNulls}
+              axisKind="disk-percent"
+              expanded={activeExpanded === "disk"}
+              onToggleExpand={() => toggle("disk")}
+              xRange={requestedXRange}
+            />}
+            {(!activeExpanded || activeExpanded === "network") && <ChartCard
+              icon={<Network size={13} />}
+              title="网络"
+              uuid={uuid}
+              value={
+                isRealtime && node
+                  ? `${formatTrafficRateLabel(node.netDown)} / ${formatTrafficRateLabel(node.netUp)}`
+                  : latestHistoryRecord
+                    ? `${formatTrafficRateLabel(latestHistoryRecord.net_in ?? 0)} / ${formatTrafficRateLabel(latestHistoryRecord.net_out ?? 0)}`
+                    : "—"
+              }
+              note={historyCapabilities?.trafficTotals === false && !isRealtime
+                ? "仅提供速率历史"
+                : (
+                  <span className="instance-overview-multi">
+                    <span className="inline-flex items-center gap-1"><ArrowDown size={11} />{isRealtime && node ? formatBytes(node.trafficDown) : latestHistoryRecord ? formatBytes(latestHistoryRecord.net_total_down ?? 0) : "—"}</span>
+                    <span className="inline-flex items-center gap-1"><ArrowUp size={11} />{isRealtime && node ? formatBytes(node.trafficUp) : latestHistoryRecord ? formatBytes(latestHistoryRecord.net_total_up ?? 0) : "—"}</span>
+                  </span>
+                )}
+              points={points}
+              keys={NETWORK_KEYS}
+              colors={NETWORK_COLORS}
+              resolvedAppearance={resolvedAppearance}
+              rangeHours={hours}
+              spanGaps={connectNulls}
+              axisKind="network"
+              axisSize={78}
+              expanded={activeExpanded === "network"}
+              onToggleExpand={() => toggle("network")}
+              xRange={requestedXRange}
+            />}
+            {showConnections && (!activeExpanded || activeExpanded === "connections") && <ChartCard
+              icon={<Workflow size={13} />}
+              title="连接数"
+              uuid={uuid}
+              value={
+                isRealtime && node
+                  ? `TCP ${node.connectionsTcp} / UDP ${node.connectionsUdp}`
+                  : latestHistoryRecord
+                    ? `TCP ${Math.round(latestHistoryRecord.connections ?? 0)} / UDP ${Math.round(latestHistoryRecord.connections_udp ?? 0)}`
+                    : "—"
+              }
+              note="连接"
+              points={points}
+              keys={CONNECTION_KEYS}
+              colors={CONNECTION_COLORS}
+              resolvedAppearance={resolvedAppearance}
+              rangeHours={hours}
+              spanGaps={connectNulls}
+              axisKind="count"
+              expanded={activeExpanded === "connections"}
+              onToggleExpand={() => toggle("connections")}
+              xRange={requestedXRange}
+            />}
+            {showProcess && (!activeExpanded || activeExpanded === "process") && <ChartCard
+              icon={<Gauge size={13} />}
+              title="进程"
+              uuid={uuid}
+              value={
+                isRealtime && node
+                  ? node.process.toString()
+                  : latestHistoryRecord
+                    ? Math.round(latestHistoryRecord.process ?? 0).toString()
+                    : "—"
+              }
+              note={
+                isRealtime && node
+                  ? `负载 ${node.load1.toFixed(2)} | ${node.load5.toFixed(2)} | ${node.load15.toFixed(2)}`
+                  : latestHistoryRecord
+                    ? `负载 ${(latestHistoryRecord.load ?? 0).toFixed(2)}`
+                    : "—"
+              }
+              points={points}
+              keys={PROCESS_KEYS}
+              colors={PROCESS_COLORS}
+              resolvedAppearance={resolvedAppearance}
+              rangeHours={hours}
+              spanGaps={connectNulls}
+              axisKind="count"
+              expanded={activeExpanded === "process"}
+              onToggleExpand={() => toggle("process")}
+              xRange={requestedXRange}
+            />}
+          </div>
+        );
+      })()}
     </InstancePanel>
   );
 }

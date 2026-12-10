@@ -139,7 +139,7 @@ export function InstanceDetails({
             value={formatTodayPeakValue(todayStat, trafficQuery.isPending)}
           />
           <div className="instance-info-item is-stack">
-            <span className="instance-info-label">本月流量</span>
+            <span className="instance-info-label">账期流量</span>
             <div className="instance-info-traffic">
               <span className="instance-info-value">{`↑ ${formatBytes(metrics.trafficUp)} · ↓ ${formatBytes(metrics.trafficDown)}`}</span>
               <div

@@ -105,6 +105,19 @@ body::after {
   }
 }
 
+/* 锦鲤水塘背景:透明 canvas,锦鲤字形游在 body::before 的背景图/纯色之上、内容之下。
+   引擎自己监听窗口点击转成投喂(交互元素自动忽略),所以保持 pointer-events:none;
+   z-index 与视频层一致,缩放方式/对齐位置这些图片专用设置对它不生效。 */
+.pond-background-layer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+}
+
 /* 可选的主题氛围动效：轻量覆盖普通内容但不拦截交互；菜单和模态层仍按各自
    z-index 绘制在它上方。覆盖而非藏在卡片下，才能让雨滴、樱花等在纯色主题中可见。 */
 .ambient-effect-layer {
@@ -2229,6 +2242,10 @@ body::after {
   gap: 16px;
 }
 
+.instance-chart-grid.is-expanded {
+  grid-template-columns: 1fr;
+}
+
 .instance-chart-card {
   position: relative;
   min-width: 0;
@@ -2264,9 +2281,36 @@ body::after {
   opacity: 0.75;
 }
 
+.instance-chart-card[role="button"] {
+  cursor: pointer;
+}
+
 .instance-chart-card:hover {
   transform: translateY(-1px);
   border-color: color-mix(in srgb, var(--border-strong) 70%, var(--chart-accent, var(--progress-cpu)) 30%);
+}
+
+.instance-chart-card.is-expanded:hover {
+  transform: none;
+}
+
+.instance-chart-zoom-hint {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 2px;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transition: opacity 160ms ease, color 160ms ease;
+}
+
+.instance-chart-card:hover .instance-chart-zoom-hint,
+.instance-chart-card:focus-visible .instance-chart-zoom-hint,
+.instance-chart-card.is-expanded .instance-chart-zoom-hint {
+  opacity: 1;
+}
+
+.instance-chart-card.is-expanded .instance-chart-zoom-hint {
+  color: var(--chart-accent, var(--progress-cpu));
 }
 
 .instance-chart-card-head {
@@ -2385,6 +2429,53 @@ body::after {
   border-radius: 12px;
 }
 
+.instance-ping-anomaly {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.instance-ping-anomaly-legend,
+.instance-ping-anomaly-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.instance-ping-anomaly i {
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.instance-ping-anomaly-tick {
+  width: 3px;
+  height: 10px;
+  border-radius: 1px;
+}
+
+.instance-ping-anomaly-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.instance-ping-anomaly-empty {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 2px;
+}
+
+.instance-ping-anomaly-note {
+  color: var(--text-tertiary);
+}
+
 .instance-ping-tasks {
   display: flex;
   flex-wrap: wrap;
@@ -2392,51 +2483,59 @@ body::after {
 }
 
 .instance-ping-task {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 5px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: min(100%, 244px);
+  padding: 11px 13px;
   border: 1px solid var(--border-subtle);
-  border-radius: 999px;
+  border-radius: 14px;
   background: color-mix(in srgb, var(--surface-elev) 92%, transparent);
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
   text-align: left;
-  white-space: nowrap;
   transition: opacity 160ms ease, background 160ms ease, border-color 160ms ease;
 }
 
-.instance-ping-task-dot {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+.instance-ping-task-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .instance-ping-task-name {
   min-width: 0;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
   line-height: 1.35;
 }
 
 .instance-ping-task-primary {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 
-.instance-ping-task-loss {
-  flex: 0 0 auto;
+.instance-ping-task-stats,
+.instance-ping-task-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  color: var(--text-secondary);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 550;
 }
 
-.instance-ping-task[data-visible="false"] {
-  opacity: 0.4;
+.instance-ping-task-meta {
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+
+.instance-ping-tasks[data-filtered="true"] .instance-ping-task[data-selected="false"] {
+  opacity: 0.45;
 }
 
 .instance-empty {
@@ -2561,7 +2660,20 @@ body::after {
   }
 
   .instance-ping-tasks {
-    gap: 6px;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .instance-ping-task {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .instance-ping-task-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
   }
 
 }

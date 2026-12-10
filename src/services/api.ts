@@ -27,9 +27,10 @@ interface LoadRecordsOptions extends ApiCallOptions {
   skipMetricQuery?: boolean;
 }
 
-interface MonitorMe {
+export interface MonitorMeResponse {
   authed?: boolean;
   github?: boolean;
+  history_days?: number;
   site_name?: string;
   public_page?: boolean;
 }
@@ -53,7 +54,7 @@ interface MonitorMetrics {
   procs?: number;
 }
 
-interface MonitorNode {
+export interface MonitorNode {
   id: number;
   name?: string;
   group?: string;
@@ -78,10 +79,14 @@ interface MonitorNode {
   expires_at?: string | null;
   traffic_limit?: number;
   traffic_mode?: string;
+  traffic_reset_day?: number;
   total_rx?: number;
   total_tx?: number;
   month_rx?: number;
   month_tx?: number;
+  natural_month_rx?: number;
+  natural_month_tx?: number;
+  natural_month_start?: string;
   day_rx?: number;
   day_tx?: number;
   hostname?: string;
@@ -193,6 +198,51 @@ let cachedNodes: MonitorNode[] = [];
 let cachedAt = 0;
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
+let viewerRenewTimer: number | null = null;
+
+// 标签页隐藏后先保留观看连接 30 秒再断开：短暂切到别的标签页不会立刻掉线，
+// 真的离开了就正常断开，由服务端按保持时长把 Agent 切回 idle 上报。
+const HIDDEN_GRACE_MS = 30_000;
+let hiddenGraceTimer: number | null = null;
+
+function clearHiddenGraceTimer() {
+  if (hiddenGraceTimer != null) {
+    window.clearTimeout(hiddenGraceTimer);
+    hiddenGraceTimer = null;
+  }
+}
+
+function scheduleHiddenGraceClose() {
+  clearHiddenGraceTimer();
+  hiddenGraceTimer = window.setTimeout(() => {
+    hiddenGraceTimer = null;
+    if (document.hidden) pauseLiveSocket();
+  }, HIDDEN_GRACE_MS);
+}
+
+function stopViewerRenewal() {
+  if (viewerRenewTimer != null) window.clearTimeout(viewerRenewTimer);
+  viewerRenewTimer = null;
+}
+function renewViewer(next: WebSocket) {
+  stopViewerRenewal();
+  if (socket !== next || next.readyState !== WebSocket.OPEN) return;
+  try { next.send(JSON.stringify({ type: "viewer_renew" })); } catch { return; }
+  viewerRenewTimer = window.setTimeout(() => renewViewer(next), 30_000);
+}
+let liveSnapshotAt = 0;
+let snapshotRevision = 0;
+let visibilityListenerInstalled = false;
+const liveSnapshotListeners = new Set<(nodes: MonitorNode[]) => void>();
+
+export function subscribeLiveSnapshots(listener: (nodes: MonitorNode[]) => void): () => void {
+  liveSnapshotListeners.add(listener);
+  return () => { liveSnapshotListeners.delete(listener); };
+}
+
+export function hasFreshLiveSnapshot(): boolean {
+  return socket?.readyState === WebSocket.OPEN && liveSnapshotAt > 0 && Date.now() - liveSnapshotAt < 7_000;
+}
 
 function acceptSnapshot(payload: unknown) {
   if (!payload || typeof payload !== "object") return false;
@@ -203,11 +253,51 @@ function acceptSnapshot(payload: unknown) {
       Boolean(node) && typeof node === "object" && Number.isInteger((node as MonitorNode).id),
   );
   cachedAt = Date.now();
+  snapshotRevision += 1;
   return true;
 }
 
+function pauseLiveSocket() {
+  clearHiddenGraceTimer();
+  stopViewerRenewal();
+  if (typeof window !== "undefined" && reconnectTimer != null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  const current = socket;
+  socket = null;
+  liveSnapshotAt = 0;
+  if (!current) return;
+  // A hidden page is no longer an active Monitor viewer. Suppress the normal
+  // close/reconnect path before closing so it cannot reconnect unseen.
+  current.onclose = null;
+  current.onopen = null;
+  current.onerror = null;
+  current.onmessage = null;
+  current.close();
+}
+
+function handleLiveSocketVisibilityChange() {
+  if (document.hidden) {
+    scheduleHiddenGraceClose();
+    return;
+  }
+  clearHiddenGraceTimer();
+  ensureLiveSocket();
+}
+
 function ensureLiveSocket() {
-  if (typeof window === "undefined" || typeof WebSocket === "undefined" || socket) return;
+  if (typeof window === "undefined" || typeof WebSocket === "undefined") return;
+  if (typeof document !== "undefined" && !visibilityListenerInstalled) {
+    document.addEventListener("visibilitychange", handleLiveSocketVisibilityChange);
+    visibilityListenerInstalled = true;
+  }
+  if (typeof document !== "undefined" && document.hidden) {
+    // 隐藏时不要新建连接，但也不要拆掉已有的连接——宽限期由
+    // handleLiveSocketVisibilityChange 负责计时。
+    return;
+  }
+  if (socket) return;
   if (
     import.meta.env.DEV &&
     typeof sessionStorage !== "undefined" &&
@@ -215,25 +305,33 @@ function ensureLiveSocket() {
   ) return;
   const connect = () => {
     reconnectTimer = null;
-    if (socket) return;
+    if (socket || (typeof document !== "undefined" && document.hidden)) return;
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     try {
       const next = new WebSocket(`${protocol}//${window.location.host}/api/ws`);
       socket = next;
+      next.onopen = () => renewViewer(next);
       next.onmessage = (event) => {
+        if (socket !== next) return;
         try {
-          acceptSnapshot(JSON.parse(String(event.data)));
+          if (acceptSnapshot(JSON.parse(String(event.data)))) {
+            liveSnapshotAt = Date.now();
+            for (const listener of liveSnapshotListeners) listener(cachedNodes);
+          }
         } catch {
-          // A broken frame is ignored; the next two-second snapshot can recover.
+          // A broken frame is ignored; the next valid snapshot or HTTP fallback recovers.
         }
       };
       next.onerror = () => next.close();
       next.onclose = () => {
-        if (socket === next) socket = null;
+        if (socket !== next) return;
+        stopViewerRenewal();
+        socket = null;
+        if (document.hidden) return;
         if (reconnectTimer == null) reconnectTimer = window.setTimeout(connect, 5_000);
       };
     } catch {
-      if (reconnectTimer == null) reconnectTimer = window.setTimeout(connect, 5_000);
+      if (!document.hidden && reconnectTimer == null) reconnectTimer = window.setTimeout(connect, 5_000);
     }
   };
   connect();
@@ -241,11 +339,13 @@ function ensureLiveSocket() {
 
 async function loadMonitorNodes(options?: ApiCallOptions, allowFreshCache = true) {
   ensureLiveSocket();
-  if (allowFreshCache && cachedNodes.length > 0 && Date.now() - cachedAt < 7_000) {
+  if (allowFreshCache && cachedAt > 0 && Date.now() - cachedAt < 7_000) {
     return cachedNodes;
   }
+  const revision = snapshotRevision;
   const payload = await requestJson<{ nodes?: MonitorNode[] }>("/api/nodes", options);
-  acceptSnapshot(payload);
+  // An HTTP fallback started before a WS frame must not replace the newer snapshot.
+  if (revision === snapshotRevision) acceptSnapshot(payload);
   return cachedNodes;
 }
 
@@ -300,6 +400,7 @@ export function monitorNodeToInfo(node: MonitorNode): NodeInfo {
     public_remark: string(node.public_remark),
     traffic_limit: number(node.traffic_limit),
     traffic_limit_type: string(node.traffic_mode) || "sum",
+    traffic_reset_day: number(node.traffic_reset_day),
     ipv4: string(node.ipv4),
     ipv6: string(node.ipv6),
     created_at: "",
@@ -311,10 +412,25 @@ export function monitorNodeToRealtime(node: MonitorNode): Record<string, unknown
   const metrics = node.metrics;
   const monthUp = number(node.month_tx, number(metrics?.month_tx));
   const monthDown = number(node.month_rx, number(metrics?.month_rx));
+  const naturalMonthUp =
+    typeof node.natural_month_tx === "number" && Number.isFinite(node.natural_month_tx)
+      ? node.natural_month_tx
+      : undefined;
+  const naturalMonthDown =
+    typeof node.natural_month_rx === "number" && Number.isFinite(node.natural_month_rx)
+      ? node.natural_month_rx
+      : undefined;
   if (!node.online || !metrics) {
     return {
       online: false,
-      network: { up: 0, down: 0, totalUp: monthUp, totalDown: monthDown },
+      network: {
+        up: 0,
+        down: 0,
+        totalUp: monthUp,
+        totalDown: monthDown,
+        monthUp: naturalMonthUp,
+        monthDown: naturalMonthDown,
+      },
       ram: { total: number(node.mem_total), used: 0 },
       swap: { total: number(node.swap_total), used: 0 },
       disk: { total: number(node.disk_total), used: 0 },
@@ -334,6 +450,8 @@ export function monitorNodeToRealtime(node: MonitorNode): Record<string, unknown
       down: number(metrics.net_rx),
       totalUp: monthUp,
       totalDown: monthDown,
+      monthUp: naturalMonthUp,
+      monthDown: naturalMonthDown,
     },
     connections: { tcp: number(metrics.tcp), udp: number(metrics.udp) },
     uptime: number(metrics.uptime),
@@ -499,13 +617,22 @@ function taskFromProbe(id: number, name: string, clients: string[]): PingTask {
   };
 }
 
-export async function getMe(options?: ApiCallOptions): Promise<Me> {
-  const me = await requestJson<MonitorMe>("/api/me", options);
+export async function getMonitorMe(options?: ApiCallOptions): Promise<MonitorMeResponse> {
+  return requestJson<MonitorMeResponse>("/api/me", options);
+}
+
+export function monitorMeToAuth(me: MonitorMeResponse): Me {
   return { logged_in: me.authed === true, username: "", uuid: "" };
 }
 
-export async function getPublic(options?: ApiCallOptions): Promise<PublicConfig> {
-  const me = await requestJson<MonitorMe>("/api/me", options);
+export async function getMe(options?: ApiCallOptions): Promise<Me> {
+  return monitorMeToAuth(await getMonitorMe(options));
+}
+
+export async function getPublicFromMe(
+  me: MonitorMeResponse,
+  options?: ApiCallOptions,
+): Promise<PublicConfig> {
   // monitor 在私有站点会拒绝匿名读取主题配置。先返回站点的私有状态，
   // 让访客看到登录入口；登录后仍需正常读取服务端配置。
   const privateVisitor = me.public_page === false && me.authed !== true;
@@ -531,12 +658,16 @@ export async function getPublic(options?: ApiCallOptions): Promise<PublicConfig>
     record_enabled: true,
     record_preserve_time: 0,
     ping_record_preserve_time: 0,
-    metric_retention_days: 7,
+    metric_retention_days: number(me.history_days, 7),
     custom_head: "",
     custom_body: "",
     theme_settings: themeSettings,
     theme_settings_error: themeSettingsError,
   };
+}
+
+export async function getPublic(options?: ApiCallOptions): Promise<PublicConfig> {
+  return getPublicFromMe(await getMonitorMe(options), options);
 }
 
 export async function getNodes(options?: ApiCallOptions): Promise<NodeInfo[]> {
@@ -718,17 +849,39 @@ export function normalizePingHistory(uuid: string, hours: number, payload: Monit
   }
   // probes 是当前后台分配的任务；历史记录可能仍含已撤销分配的旧任务。
   // 旧版 monitor 没有 probes 时才退回到记录中的任务 ID。
-  const ids = new Set(
+  const assigned = new Set(
     (payload.probes != null ? Object.keys(payload.probes).map(Number) : records.map((record) => record.task_id))
       .filter((id) => Number.isSafeInteger(id) && id > 0),
   );
+  // 后台顺序：ping 按面板上的监控顺序返回，取各任务首次出现的顺序；
+  // 本窗口无点的已分配任务跟在后面（probes 的整数 key 无顺序，只做成员判断）。
+  const orderedIds: number[] = [];
+  const seenIds = new Set<number>();
+  for (const record of records) {
+    if (assigned.has(record.task_id) && !seenIds.has(record.task_id)) {
+      seenIds.add(record.task_id);
+      orderedIds.push(record.task_id);
+    }
+  }
+  for (const id of assigned) {
+    if (!seenIds.has(id)) orderedIds.push(id);
+  }
+  // 逐任务检测周期：多任务混在一起时全局推断会被快任务带偏，
+  // 慢任务会被误判成断点（空-有-空-有）。点不足时回退全局推断，再回退 60。
+  const timesByTask = new Map<number, number[]>();
+  for (const point of payload.ping ?? []) {
+    const list = timesByTask.get(point.task_id);
+    if (list) list.push(point.ts);
+    else timesByTask.set(point.task_id, [point.ts]);
+  }
   const interval = inferIntervalSeconds((payload.ping ?? []).map((point) => point.ts));
-  const tasks = orderTaskIds(ids, records)
-    .map((id) => ({
-      ...taskFromProbe(id, payload.probes?.[String(id)] ?? "", [uuid]),
-      interval: interval ?? 60,
-      loss: windowLoss[id] ?? 0,
-    }));
+  const taskInterval = (id: number) =>
+    inferIntervalSeconds(timesByTask.get(id) ?? []) ?? interval ?? 60;
+  const tasks = orderedIds.map((id) => ({
+    ...taskFromProbe(id, payload.probes?.[String(id)] ?? "", [uuid]),
+    interval: taskInterval(id),
+    loss: windowLoss[id] ?? 0,
+  }));
   return {
     count: records.length,
     records,
@@ -736,24 +889,8 @@ export function normalizePingHistory(uuid: string, hours: number, payload: Monit
     windowLoss,
     ...range(hours),
     intervalSeconds: interval,
+    stepSeconds: payload.step,
   };
-}
-
-/**
- * hub 1.3.1 起 `ping` 按后台延迟页的拖拽顺序逐个探测输出(同一探测内按时间)，
- * 主题以探测首次出现的先后作为线路顺序；窗口内没有记录的探测排在后面，按 id。
- * 旧版 hub 按时间输出，此时顺序与 id 顺序接近，不影响显示。
- */
-function orderTaskIds(ids: Set<number>, records: PingRecord[]) {
-  const ordered: number[] = [];
-  const seen = new Set<number>();
-  for (const record of records) {
-    if (!ids.has(record.task_id) || seen.has(record.task_id)) continue;
-    seen.add(record.task_id);
-    ordered.push(record.task_id);
-  }
-  const rest = [...ids].filter((id) => !seen.has(id)).sort((left, right) => left - right);
-  return [...ordered, ...rest];
 }
 
 /**

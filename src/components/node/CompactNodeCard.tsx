@@ -496,7 +496,7 @@ function CompactNodeInfoStrip({
       </CompactInfoTile>
       {showTrafficTotal && (
         <CompactInfoTile
-          label="本月流量"
+          label="账期流量"
           color="var(--text-primary)"
         >
           <CompactInfoRow

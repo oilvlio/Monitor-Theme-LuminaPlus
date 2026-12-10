@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getLoadRecords, monitorNodeToInfo, normalizePingHistory } from "@/services/api";
+import { getLoadRecords, monitorNodeToInfo, monitorNodeToRealtime, normalizePingHistory } from "@/services/api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -21,6 +21,27 @@ describe("monitor Ping history adapter", () => {
       expect.objectContaining({ client: "9", value: -1, loss: 100 }),
     ]);
     expect(result.intervalSeconds).toBe(60);
+  });
+
+  it("orders tasks by first appearance and detects per-task intervals without probe configs", () => {
+    const result = normalizePingHistory("9", 4, {
+      step: 60,
+      probes: { "2": "Slow probe", "3": "Fast probe" },
+      ping: [
+        { task_id: 3, ts: 1_700_000_060, latency: 32, loss: 0 },
+        { task_id: 2, ts: 1_700_000_000, latency: 24 },
+        { task_id: 2, ts: 1_700_000_120, latency: 25 },
+        { task_id: 3, ts: 1_700_000_120, latency: 33, loss: 0 },
+        { task_id: 3, ts: 1_700_000_180, latency: 31, loss: 0 },
+      ],
+    });
+
+    // ping 按后台面板顺序返回：先出现的任务排前面，与 id 大小无关
+    expect(result.tasks.map((task) => task.id)).toEqual([3, 2]);
+    // 快任务不能把慢任务的周期带偏，否则慢任务会被误判成断点
+    expect(result.tasks.map((task) => [task.id, task.interval])).toEqual([[3, 60], [2, 120]]);
+    expect(result.stepSeconds).toBe(60);
+    expect(result.records[0]).toMatchObject({ task_id: 3, count: 1 });
   });
 
   it("surfaces the window loss instead of leaving it to per-bucket averages (regression)", () => {
@@ -119,5 +140,42 @@ describe("monitor 1.3–1.5 public fields", () => {
       process: 120,
       history_capabilities: { swap: true, connections: true, process: true, load: false },
     });
+  });
+
+  it("maps natural_month_rx/tx including 0 and leaves undefined when omitted", () => {
+    const onlineZero = monitorNodeToRealtime({
+      id: 1,
+      online: true,
+      month_rx: 900,
+      month_tx: 450,
+      natural_month_rx: 0,
+      natural_month_tx: 0,
+      metrics: { cpu: 10, mem_used: 100, disk_used: 200, net_rx: 5, net_tx: 6 },
+    }) as { network: { totalUp: number; totalDown: number; monthUp?: number; monthDown?: number } };
+    expect(onlineZero.network.totalUp).toBe(450);
+    expect(onlineZero.network.totalDown).toBe(900);
+    expect(onlineZero.network.monthUp).toBe(0);
+    expect(onlineZero.network.monthDown).toBe(0);
+
+    const offlineZero = monitorNodeToRealtime({
+      id: 2,
+      online: false,
+      month_rx: 300,
+      month_tx: 150,
+      natural_month_rx: 0,
+      natural_month_tx: 0,
+    }) as { network: { totalUp: number; totalDown: number; monthUp?: number; monthDown?: number } };
+    expect(offlineZero.network.monthUp).toBe(0);
+    expect(offlineZero.network.monthDown).toBe(0);
+
+    const missing = monitorNodeToRealtime({
+      id: 3,
+      online: true,
+      month_rx: 300,
+      month_tx: 150,
+      metrics: { cpu: 10 },
+    }) as { network: { monthUp?: number; monthDown?: number } };
+    expect(missing.network.monthUp).toBeUndefined();
+    expect(missing.network.monthDown).toBeUndefined();
   });
 });

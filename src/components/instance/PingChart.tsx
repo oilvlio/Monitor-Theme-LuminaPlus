@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import UplotReact from "uplot-react";
 import type uPlot from "uplot";
-import { Eye, EyeOff, RefreshCw } from "lucide-react";
+import { Eye, RefreshCw } from "lucide-react";
 import { usePingRecords } from "@/hooks/useRecords";
 import { InstancePanel, InstanceChartLoading } from "./InstancePanel";
 import {
@@ -9,12 +9,25 @@ import {
   colorForSeries,
   createTimeAxisFormatter,
   getAxisColors,
+  getTimeAxisSpace,
   toChartSeconds,
   useResponsiveChartSize,
   type ChartTooltipState,
 } from "./chartShared";
 import { ChartTooltip, SwitchToggle } from "./ChartParts";
 import { alignPingChartRecords } from "./pingChartData";
+import {
+  clipSeriesToAxis,
+  countOverRange,
+  resolveAutoLatencyRange,
+  type PingSeries,
+} from "./pingRange";
+import {
+  CHART_BASE_BOTTOM_PADDING,
+  drawAnomalyStrip,
+  stripExtraHeight,
+} from "./pingAnomalyStrip";
+import { PingAnomalyLegend } from "./PingAnomalyLegend";
 import {
   cutPeakValues,
   detectTypicalIntervalSeconds,
@@ -26,80 +39,27 @@ import {
 import { latencyHeatColor, lossHeatColor } from "@/utils/metricTone";
 import { historyChartRangeSeconds, historyCoverageLabel } from "@/utils/historyRange";
 import {
+  pingVolatility,
   resolvePingChartInterval,
-  resolvePingSampleCounts,
+  summarizePingRecords,
 } from "@/utils/pingMetrics";
 import { usePreferences } from "@/hooks/usePreferences";
 import type { PingRecord, PingTaskStats } from "@/types/models";
 
-interface WeightedLatency {
-  value: number;
-  weight: number;
+export function togglePingTaskSelection(selected: ReadonlySet<number>, taskId: number) {
+  const next = new Set(selected);
+  if (next.has(taskId)) next.delete(taskId);
+  else next.add(taskId);
+  return next;
 }
 
-function valueAtWeightedIndex(sorted: WeightedLatency[], index: number) {
-  let offset = 0;
-  for (const sample of sorted) {
-    offset += sample.weight;
-    if (index < offset) return sample.value;
-  }
-  return sorted[sorted.length - 1]?.value ?? null;
-}
-
-function percentileFromWeighted(sorted: WeightedLatency[], ratio: number) {
-  const total = sorted.reduce((sum, sample) => sum + sample.weight, 0);
-  if (total <= 0) return null;
-  const index = (total - 1) * ratio;
-  const lower = Math.floor(index);
-  const upper = Math.ceil(index);
-  const lowerValue = valueAtWeightedIndex(sorted, lower);
-  const upperValue = valueAtWeightedIndex(sorted, upper);
-  if (lowerValue == null || upperValue == null) return null;
-  if (lower === upper) return lowerValue;
-  const weight = index - lower;
-  return lowerValue + (upperValue - lowerValue) * weight;
-}
-
-export function summarizePingRecords(records: PingRecord[]) {
-  const samples = records.map((record) => ({
-    record,
-    ...resolvePingSampleCounts(record),
-  }));
-  const valid = samples
-    .filter(({ record, valid: count }) => record.value >= 0 && count > 0)
-    .map(({ record, valid: count }) => ({ value: record.value, weight: count }))
-    .sort((a, b) => a.value - b.value);
-  const total = samples.reduce((sum, sample) => sum + sample.total, 0);
-  const lost = samples.reduce((sum, sample) => sum + sample.lost, 0);
-  const validCount = valid.reduce((sum, sample) => sum + sample.weight, 0);
-
-  let latest: number | null = null;
-  for (let index = samples.length - 1; index >= 0; index -= 1) {
-    const { record, valid: count } = samples[index];
-    if (record.value >= 0 && count > 0) {
-      latest = record.value;
-      break;
-    }
-  }
-
-  return {
-    latest,
-    avg:
-      validCount > 0
-        ? valid.reduce((sum, sample) => sum + sample.value * sample.weight, 0) / validCount
-        : null,
-    min: valid[0]?.value ?? null,
-    max: valid[valid.length - 1]?.value ?? null,
-    p50: percentileFromWeighted(valid, 0.5),
-    p99: percentileFromWeighted(valid, 0.99),
-    total,
-    lost,
-    loss: total > 0 ? (lost / total) * 100 : 0,
-  };
+export function isPingTaskVisible(selected: ReadonlySet<number>, taskId: number) {
+  return selected.size === 0 || selected.has(taskId);
 }
 
 const EMPTY_PING_STATS: PingTaskStats[] = [];
-const MAX_RENDER_POINTS = 160;
+// 与后端 points=720 / Zeno maxLatencyChartPoints 对齐：60s 的 240 点不再被二次压到 160。
+const MAX_RENDER_POINTS = 720;
 // 1 即关闭平滑(smoothByCount 对 <=1 原样返回);保留常量便于调参,非削峰模式当前不平滑。
 const SMOOTH_WINDOW_POINTS = 1;
 const SMOOTH_WINDOW_POINTS_PEAK = 13;
@@ -134,10 +94,12 @@ export function PingChart({
   );
   const { resolvedAppearance } = usePreferences();
   const { w, h, ref: chartSizeRef } = useResponsiveChartSize("wide");
-  const [hiddenTasks, setHiddenTasks] = useState<Set<number>>(new Set());
+  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(new Set());
   const [chartMetric, setChartMetric] = useState<"latency" | "loss">("latency");
   const [connectNulls, setConnectNulls] = useState(false);
   const [cutPeak, setCutPeak] = useState(false);
+  // 自动量程：折线按各线路 p95（约占量程 80%）定量程，超出的点改在下方异常色带里显示。
+  const [autoRange, setAutoRange] = useState(true);
   const chartRef = useRef<uPlot.AlignedData>([[]]);
   const [tooltip, setTooltip] = useState<ChartTooltipState>({
     show: false,
@@ -174,8 +136,8 @@ export function PingChart({
     [tasks],
   );
   const visibleTasks = useMemo(
-    () => tasks.filter((task) => !hiddenTasks.has(task.id)),
-    [hiddenTasks, tasks],
+    () => tasks.filter((task) => isPingTaskVisible(selectedTaskIds, task.id)),
+    [selectedTaskIds, tasks],
   );
   const visibleTaskIds = useMemo(
     () => new Set(visibleTasks.map((task) => task.id)),
@@ -183,11 +145,11 @@ export function PingChart({
   );
 
   useEffect(() => {
-    setHiddenTasks(new Set());
+    setSelectedTaskIds(new Set());
   }, [uuid]);
 
   useEffect(() => {
-    setHiddenTasks((prev) => {
+    setSelectedTaskIds((prev) => {
       const validTaskIds = new Set(tasks.map((task) => task.id));
       const next = new Set([...prev].filter((taskId) => validTaskIds.has(taskId)));
       return next.size === prev.size ? prev : next;
@@ -216,19 +178,28 @@ export function PingChart({
       sortedRecords.map(({ time }) => time),
       60,
     );
+    const aggregateInterval = data.stepSeconds ?? data.intervalSeconds;
     const fallbackInterval = resolvePingChartInterval(
-      data.intervalSeconds,
+      aggregateInterval,
       taskIntervals.length > 0 ? Math.min(...taskIntervals) : null,
       detectedInterval,
     );
     const tolerance = Math.min(6, Math.max(0.8, fallbackInterval * 0.25));
 
     const gapOptions = {
+      // 逐任务检测优先：task.interval 已是逐任务值（见 normalizePingHistory），
+      // 这里用实际画出的点再确认一次，点不足时回退到它。
       intervals: new Map(
-        tasks.map((task) => [
-          String(task.id),
-          resolvePingChartInterval(data.intervalSeconds, task.interval, fallbackInterval),
-        ] as const),
+        tasks.map((task) => {
+          const taskRecords = sortedRecords.filter(({ record }) => record.task_id === task.id);
+          return [
+            String(task.id),
+            detectTypicalIntervalSeconds(
+              taskRecords.map(({ time }) => time),
+              task.interval,
+            ),
+          ] as const;
+        }),
       ),
       defaultInterval: fallbackInterval,
       matchToleranceRatio: 0.25,
@@ -291,6 +262,64 @@ export function PingChart({
     if (chart) chartRef.current = chart;
   }, [chart]);
 
+  // 只对可见线路求共用量程；悬停提示仍读 chartRef（未裁剪的原始值），所以超出量程的点也能看到真实数值。
+  const autoAxis = useMemo(() => {
+    if (!autoRange || !latencyChart) return null;
+    const lists: PingSeries[] = [];
+    for (const task of visibleTasks) {
+      const series = latencyChart[(taskIndexById.get(task.id) ?? 0) + 1] as
+        | PingSeries
+        | undefined;
+      if (series) lists.push(series);
+    }
+    return resolveAutoLatencyRange(lists);
+  }, [autoRange, latencyChart, taskIndexById, visibleTasks]);
+  const autoAxisMax = autoAxis?.max ?? null;
+  const autoAxisMin = autoAxis?.min ?? 0;
+
+  // 折线数据：超出量程的点置 null，折线在该处断开。
+  const plotChart = useMemo(() => {
+    if (!chart || autoAxisMax == null) return chart;
+    return [
+      chart[0],
+      ...chart.slice(1).map((series) => clipSeriesToAxis(series as PingSeries, autoAxisMax)),
+    ] as uPlot.AlignedData;
+  }, [autoAxisMax, chart]);
+
+  const anomalyStrip = useMemo(() => {
+    if (autoAxisMax == null || !latencyChart) return null;
+    const rows: Array<{ color: string; values: PingSeries }> = [];
+    const stats: Array<{
+      id: number;
+      label: string;
+      color: string;
+      valid: number;
+      over: number;
+    }> = [];
+    for (const task of visibleTasks) {
+      const index = taskIndexById.get(task.id) ?? 0;
+      const values = latencyChart[index + 1] as PingSeries | undefined;
+      if (!values) continue;
+      const color = taskColors.get(task.id) ?? colorForSeries(index, tasks.length);
+      rows.push({ color, values });
+      stats.push({
+        id: task.id,
+        label: taskLabels.get(task.id) ?? `任务 #${task.id}`,
+        color,
+        ...countOverRange(values, autoAxisMax),
+      });
+    }
+    if (rows.length === 0) return null;
+    return {
+      axisMin: autoAxisMin,
+      axisMax: autoAxisMax,
+      times: latencyChart[0] as ArrayLike<number>,
+      rows,
+      stats,
+    };
+  }, [autoAxisMax, autoAxisMin, latencyChart, taskColors, taskIndexById, taskLabels, tasks.length, visibleTasks]);
+  const stripExtra = anomalyStrip ? stripExtraHeight(anomalyStrip.rows.length) : 0;
+
   const requestedXRange = useMemo(() => historyChartRangeSeconds(data), [data]);
   const coverageMeta = useMemo(() => {
     if (!data) return null;
@@ -313,6 +342,7 @@ export function PingChart({
 
   const yRange = useMemo<[number | null, number | null]>(() => {
     if (!chart) return [null, null];
+    if (chartMetric === "latency" && autoAxisMax != null) return [autoAxisMin, autoAxisMax];
     let min = Number.POSITIVE_INFINITY;
     let max = Number.NEGATIVE_INFINITY;
     for (let index = 0; index < tasks.length; index += 1) {
@@ -340,7 +370,7 @@ export function PingChart({
     }
     const pad = Math.max(5, (max - min) * 0.12);
     return [Math.max(0, min - pad), max + pad];
-  }, [chart, chartMetric, tasks, visibleTaskIds]);
+  }, [autoAxisMax, autoAxisMin, chart, chartMetric, tasks, visibleTaskIds]);
 
   const baseOptions = useMemo<Omit<uPlot.Options, "width" | "height"> | null>(() => {
     if (!chart) return null;
@@ -378,7 +408,7 @@ export function PingChart({
           })),
     });
     return {
-      padding: [10, 14, 12, 2],
+      padding: [10, 14, CHART_BASE_BOTTOM_PADDING + stripExtra, 2],
       cursor: { drag: { x: true, y: false } },
       legend: { show: false },
       scales: {
@@ -392,6 +422,7 @@ export function PingChart({
           stroke: text,
           grid: { stroke: grid, width: 1 },
           ticks: { stroke: grid },
+          space: getTimeAxisSpace(hours),
           size: 36,
           values: createTimeAxisFormatter(hours),
         },
@@ -417,7 +448,7 @@ export function PingChart({
           stroke: taskColors.get(task.id) ?? colorForSeries(index, tasks.length),
           width: 1.7,
           spanGaps: connectNulls,
-          show: !hiddenTasks.has(task.id),
+          show: isPingTaskVisible(selectedTaskIds, task.id),
           points: { show: false },
         })),
       ],
@@ -434,13 +465,24 @@ export function PingChart({
         ],
         destroy: [tooltipHooks.onDestroy],
         setCursor: [tooltipHooks.onSetCursor],
+        draw: [
+          (u) => {
+            if (!anomalyStrip) return;
+            drawAnomalyStrip(u, {
+              times: anomalyStrip.times,
+              rows: anomalyStrip.rows,
+              axisMax: anomalyStrip.axisMax,
+              trackColor: grid,
+            });
+          },
+        ],
       },
     };
-  }, [chart, chartMetric, connectNulls, hiddenTasks, hours, isDark, requestedXRange, taskColors, taskIndexById, taskLabels, tasks, visibleTasks, yRange]);
+  }, [anomalyStrip, chart, chartMetric, connectNulls, selectedTaskIds, hours, isDark, requestedXRange, stripExtra, taskColors, taskIndexById, taskLabels, tasks, visibleTasks, yRange]);
 
   const options = useMemo<uPlot.Options | null>(
-    () => (baseOptions ? { ...baseOptions, width: w, height: h } : null),
-    [baseOptions, w, h],
+    () => (baseOptions ? { ...baseOptions, width: w, height: h + stripExtra } : null),
+    [baseOptions, w, h, stripExtra],
   );
 
   const taskStats = useMemo(() => {
@@ -469,10 +511,7 @@ export function PingChart({
       const max = server ? server.max : fallback?.max ?? null;
       const p50 = server ? server.p50 : fallback?.p50 ?? null;
       const p99 = server ? server.p99 : fallback?.p99 ?? null;
-      const fallbackVolatility =
-        p50 != null && p99 != null
-          ? Math.max(0, p99 - p50) / Math.min(50, Math.max(10, p50))
-          : null;
+      const fallbackVolatility = pingVolatility(p50, p99);
       const volatility =
         server && Number.isFinite(server.p99P50Ratio)
           ? server.p99P50Ratio
@@ -508,16 +547,11 @@ export function PingChart({
   };
 
   const toggleTask = (taskId: number) => {
-    setHiddenTasks((prev) => {
-      const next = new Set(prev);
-      if (next.has(taskId)) next.delete(taskId);
-      else next.add(taskId);
-      return next;
-    });
+    setSelectedTaskIds((prev) => togglePingTaskSelection(prev, taskId));
   };
 
-  const toggleAll = () => {
-    setHiddenTasks((prev) => (prev.size === 0 ? new Set(tasks.map((task) => task.id)) : new Set()));
+  const showAllTasks = () => {
+    setSelectedTaskIds(new Set());
   };
 
   if (isLoading) {
@@ -580,16 +614,26 @@ export function PingChart({
             title="对尖峰值做轻度平滑，仅影响图线显示"
           />
         )}
+        {chartMetric === "latency" && (
+          <SwitchToggle
+            label="自动量程"
+            active={autoRange}
+            onToggle={() => setAutoRange((value) => !value)}
+            title="按 p95 定量程（约占 80%），尖刺不撑大量程；超出量程的点从折线移到下方异常色带，颜色越深越慢。"
+          />
+        )}
         <SwitchToggle
           label="断点连线"
           active={connectNulls}
           onToggle={() => setConnectNulls((value) => !value)}
           title="关闭：如实显示中断/丢包断点；开启：跨过所有空缺连成完整曲线（更好看，但看不出掉线）。注：偶尔漏一两次采样的小空缺始终自动桥接，不受此开关影响。"
         />
-        <button type="button" className="instance-toggle-button" onClick={toggleAll}>
-          {hiddenTasks.size === 0 ? <EyeOff size={14} aria-hidden /> : <Eye size={14} aria-hidden />}
-          {hiddenTasks.size === 0 ? "隐藏全部" : "显示全部"}
-        </button>
+        {selectedTaskIds.size > 0 && (
+          <button type="button" className="instance-toggle-button" onClick={showAllTasks}>
+            <Eye size={14} aria-hidden />
+            显示全部
+          </button>
+        )}
         <button
           type="button"
           className="instance-toggle-button"
@@ -602,18 +646,18 @@ export function PingChart({
         </button>
       </div>
 
-      <div className="instance-ping-tasks">
+      <div className="instance-ping-tasks" data-filtered={selectedTaskIds.size > 0 ? "true" : "false"}>
         {taskStats.map((task) => {
-          const visible = !hiddenTasks.has(task.id);
+          const selected = selectedTaskIds.has(task.id);
           return (
             <button
               key={task.id}
               type="button"
               className="instance-ping-task"
-              data-visible={visible ? "true" : "false"}
-              aria-pressed={visible}
+              data-selected={selected ? "true" : "false"}
+              aria-pressed={selected}
               onClick={() => toggleTask(task.id)}
-              style={{ borderColor: visible ? task.color : "var(--border-subtle)" }}
+              style={{ borderColor: selected ? task.color : "var(--border-subtle)" }}
               title={[
                 taskLabels.get(task.id) ?? `任务 #${task.id}`,
                 `当前 ${task.latest != null ? `${task.latest.toFixed(1)} ms` : "—"} | 均值 ${task.avg != null ? `${task.avg.toFixed(1)} ms` : "—"} | 丢包 ${task.loss.toFixed(1)}%`,
@@ -621,25 +665,27 @@ export function PingChart({
                 `min ${task.min != null ? `${task.min.toFixed(0)} ms` : "—"} | max ${task.max != null ? `${task.max.toFixed(0)} ms` : "—"} | 样本 ${task.total ?? 0} | 间隔 ${task.interval}s`,
               ].join("\n")}
             >
-              <span className="instance-ping-task-dot" style={{ background: task.color }} aria-hidden />
-              <span className="instance-ping-task-name">{taskLabels.get(task.id) ?? `任务 #${task.id}`}</span>
-              <span
-                className="instance-ping-task-primary"
-                style={{
-                  color:
-                    task.latest != null
-                      ? latencyHeatColor(task.latest)
-                      : "var(--text-tertiary)",
-                }}
-              >
-                {task.latest != null ? `${task.latest.toFixed(1)} ms` : "—"}
-              </span>
-              <span
-                className="instance-ping-task-loss"
-                style={{ color: lossHeatColor(task.loss) }}
-              >
-                {task.loss.toFixed(1)}%
-              </span>
+              <div className="instance-ping-task-head">
+                <span className="instance-ping-task-name" style={{ color: task.color }}>{taskLabels.get(task.id) ?? `任务 #${task.id}`}</span>
+                <span
+                  className="instance-ping-task-primary"
+                  style={{ color: task.latest != null ? latencyHeatColor(task.latest) : "var(--text-tertiary)" }}
+                >
+                  {task.latest != null ? `${task.latest.toFixed(1)} ms` : "—"}
+                </span>
+              </div>
+              <div className="instance-ping-task-stats">
+                <span>均值 {task.avg != null ? `${task.avg.toFixed(1)} ms` : "—"}</span>
+                <span style={{ color: lossHeatColor(task.loss) }}>丢包 {task.loss.toFixed(1)}%</span>
+                <span>p99 {task.p99 != null ? `${task.p99.toFixed(0)} ms` : "—"}</span>
+                <span>抖动 {task.volatility != null ? task.volatility.toFixed(2) : "—"}</span>
+              </div>
+              <div className="instance-ping-task-meta">
+                <span>min {task.min != null ? `${task.min.toFixed(0)} ms` : "—"}</span>
+                <span>max {task.max != null ? `${task.max.toFixed(0)} ms` : "—"}</span>
+                <span>样本 {task.total ?? 0}</span>
+                <span>{task.interval}s</span>
+              </div>
             </button>
           );
         })}
@@ -649,16 +695,23 @@ export function PingChart({
         {chart && options && visibleTasks.length > 0 ? (
           <>
             <UplotReact
-              key={`${uuid}-${hours}-${chartMetric}-${cutPeak ? "smooth" : "raw"}-${connectNulls ? "span" : "gap"}`}
+              key={`${uuid}-${hours}-${chartMetric}-${cutPeak ? "smooth" : "raw"}-${connectNulls ? "span" : "gap"}-${autoRange ? "auto" : "fit"}`}
               options={options}
-              data={chart}
+              data={plotChart ?? chart}
             />
             <ChartTooltip tooltip={tooltip} />
           </>
         ) : (
-          <div className="instance-empty">当前已隐藏全部线路，点击上方按钮可恢复显示</div>
+          <div className="instance-empty">当前没有可显示的线路</div>
         )}
       </div>
+      {anomalyStrip && chart && options && visibleTasks.length > 0 && (
+        <PingAnomalyLegend
+          axisMin={anomalyStrip.axisMin}
+          axisMax={anomalyStrip.axisMax}
+          stats={anomalyStrip.stats}
+        />
+      )}
     </InstancePanel>
   );
 }

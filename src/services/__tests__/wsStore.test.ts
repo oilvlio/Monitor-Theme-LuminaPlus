@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { resolveFlatConnectionsTcp, resolveTrafficTotal } from "@/services/wsStore";
+import type { NodeInfo, NodeMetrics } from "@/types/models";
+import {
+  normalizeRealtime,
+  resolveFlatConnectionsTcp,
+  resolveNaturalMonthTotal,
+  resolveTrafficTotal,
+} from "@/services/wsStore";
 
 // 像 resolveTrafficTotals 每个 tick 那样,把一串原始累计读数喂给 resolver:把上一个显示值
 //(store 存在 node metrics 上)往后传。
@@ -55,5 +61,63 @@ describe("resolveFlatConnectionsTcp", () => {
 
   it("clamps to 0 when udp exceeds the combined count", () => {
     expect(resolveFlatConnectionsTcp({ connections: 3, connections_udp: 5 })).toBe(0);
+  });
+});
+
+describe("resolveNaturalMonthTotal", () => {
+  it("accepts 0 as a valid reading on month rollover", () => {
+    expect(resolveNaturalMonthTotal(500, 0)).toBe(0);
+    expect(resolveNaturalMonthTotal(undefined, 0)).toBe(0);
+  });
+
+  it("holds the previous value only when the field is missing", () => {
+    expect(resolveNaturalMonthTotal(500, undefined)).toBe(500);
+    expect(resolveNaturalMonthTotal(undefined, undefined)).toBeUndefined();
+  });
+
+  it("updates to finite positive numbers", () => {
+    expect(resolveNaturalMonthTotal(0, 1234)).toBe(1234);
+  });
+});
+
+describe("normalizeRealtime natural month", () => {
+  const meta = { mem_total: 0, swap_total: 0, disk_total: 0 } as NodeInfo;
+  const metrics = { ramTotal: 0, swapTotal: 0, diskTotal: 0 } as NodeMetrics;
+
+  it("keeps monthUp/monthDown from the monitor node shape", () => {
+    const realtime = normalizeRealtime(
+      {
+        online: true,
+        cpu: { usage: 1 },
+        network: { up: 1, down: 2, totalUp: 30, totalDown: 40, monthUp: 12, monthDown: 23 },
+      },
+      meta,
+      metrics,
+    );
+    expect(realtime?.network.monthUp).toBe(12);
+    expect(realtime?.network.monthDown).toBe(23);
+  });
+
+  it("keeps a real zero reading instead of treating it as missing", () => {
+    const realtime = normalizeRealtime(
+      {
+        online: true,
+        network: { up: 0, down: 0, totalUp: 30, totalDown: 40, monthUp: 0, monthDown: 0 },
+      },
+      meta,
+      metrics,
+    );
+    expect(realtime?.network.monthUp).toBe(0);
+    expect(realtime?.network.monthDown).toBe(0);
+  });
+
+  it("leaves the fields undefined when the payload omits them", () => {
+    const realtime = normalizeRealtime(
+      { online: true, network: { up: 0, down: 0, totalUp: 30, totalDown: 40 } },
+      meta,
+      metrics,
+    );
+    expect(realtime?.network.monthUp).toBeUndefined();
+    expect(realtime?.network.monthDown).toBeUndefined();
   });
 });
