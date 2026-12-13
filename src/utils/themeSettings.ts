@@ -80,20 +80,15 @@ export interface ResolvedThemeSettings {
   homeSortField: HomeSortField;
   homeSortDirection: HomeSortDirection;
   showCostsToGuests: boolean;
-  showCostSummary: boolean;
-  showCostSummaryFloatingButton: boolean;
   showOverviewRatings: boolean;
   showTrafficRating: boolean;
   showBandwidthRating: boolean;
-  showAssetRating: boolean;
   trafficRatingLabels: string;
   bandwidthRatingLabels: string;
-  assetRatingLabels: string;
   compactShowTrafficTotal: boolean;
   compactShowBilling: boolean;
   compactShowUptime: boolean;
   showConnections: boolean;
-  showTodayTrafficPopover: boolean;
   hiddenNodes: string[];
   costIgnoredNodes: string[];
   costPremiums: Record<string, CostPremiumEntry>;
@@ -137,20 +132,15 @@ export const DEFAULT_THEME_SETTINGS: ResolvedThemeSettings = {
   homeSortField: "default",
   homeSortDirection: HOME_SORT_NATURAL_DIRECTION.default,
   showCostsToGuests: true,
-  showCostSummary: true,
-  showCostSummaryFloatingButton: true,
   showOverviewRatings: true,
   showTrafficRating: true,
   showBandwidthRating: true,
-  showAssetRating: true,
   trafficRatingLabels: "",
   bandwidthRatingLabels: "",
-  assetRatingLabels: "",
   compactShowTrafficTotal: true,
   compactShowBilling: true,
   compactShowUptime: true,
   showConnections: false,
-  showTodayTrafficPopover: true,
   hiddenNodes: [],
   costIgnoredNodes: [],
   costPremiums: {},
@@ -319,21 +309,16 @@ export function normalizeThemeSettings(
     ...normalizeHomeSortDefault(settings?.homeSortField, settings?.homeSortDirection),
     // 默认公开以保持存量站点升级后的展示行为；站长可显式关闭访客费用展示。
     showCostsToGuests: enabledUnlessFalse(settings?.showCostsToGuests),
-    showCostSummary: enabledUnlessFalse(settings?.showCostSummary),
-    showCostSummaryFloatingButton: enabledUnlessFalse(settings?.showCostSummaryFloatingButton),
     showOverviewRatings: enabledUnlessFalse(settings?.showOverviewRatings),
     showTrafficRating: enabledUnlessFalse(settings?.showTrafficRating),
     showBandwidthRating: enabledUnlessFalse(settings?.showBandwidthRating),
-    showAssetRating: enabledUnlessFalse(settings?.showAssetRating),
     trafficRatingLabels: normalizePlainText(settings?.trafficRatingLabels),
     bandwidthRatingLabels: normalizePlainText(settings?.bandwidthRatingLabels),
-    assetRatingLabels: normalizePlainText(settings?.assetRatingLabels),
     compactShowTrafficTotal: enabledUnlessFalse(settings?.compactShowTrafficTotal),
     compactShowBilling: enabledUnlessFalse(settings?.compactShowBilling),
     compactShowUptime: enabledUnlessFalse(settings?.compactShowUptime),
     // 默认关闭(需手动开启):连接数是个小众指标,很多 agent 也不上报,所以只在显式启用时才显示。
     showConnections: settings?.showConnections === true,
-    showTodayTrafficPopover: enabledUnlessFalse(settings?.showTodayTrafficPopover),
     hiddenNodes: normalizeNodeIdentityList(settings?.hiddenNodes),
     costIgnoredNodes: normalizeCostIgnoredNodes(settings?.costIgnoredNodes),
     costPremiums: normalizeCostPremiums(settings?.costPremiums),

@@ -136,20 +136,15 @@ export interface ThemeSettings {
   homeSortField?: "default" | "name" | "speed" | "traffic" | "price";
   homeSortDirection?: "asc" | "desc";
   showCostsToGuests?: boolean;
-  showCostSummary?: boolean;
-  showCostSummaryFloatingButton?: boolean;
   showOverviewRatings?: boolean;
   showTrafficRating?: boolean;
   showBandwidthRating?: boolean;
-  showAssetRating?: boolean;
   trafficRatingLabels?: string;
   bandwidthRatingLabels?: string;
-  assetRatingLabels?: string;
   compactShowTrafficTotal?: boolean;
   compactShowBilling?: boolean;
   compactShowUptime?: boolean;
   showConnections?: boolean;
-  showTodayTrafficPopover?: boolean;
   hiddenNodes?: string[];
   costIgnoredNodes?: string[];
   // 值支持旧版纯数字(自动升格)或 { amount, paidCny?, acquiredAt? } 条目,见 normalizeCostPremiums。

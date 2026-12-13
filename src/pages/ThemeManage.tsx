@@ -36,13 +36,11 @@ import { MultiPingNodeConfigPanel } from "@/components/theme/MultiPingNodeConfig
 import { Spinner } from "@/components/ui/Spinner";
 import { Flag } from "@/components/ui/Flag";
 import { usePublicConfig } from "@/hooks/usePublicConfig";
-import { useHourlyClock } from "@/hooks/useClock";
 import { queryClient } from "@/services/queryClient";
 import {
   ApiRequestError,
   getAdminClients,
   getAdminPingTasks,
-  getNodes,
   saveThemeSettings,
 } from "@/services/api";
 import type { AdminClient, PingTask, ThemeSettings } from "@/types/models";
@@ -56,17 +54,8 @@ import {
   parseBackgroundAlignment,
 } from "@/utils/background";
 import {
-  calculateCostSummary,
-  calculateCostPremiumAmount,
-  calculateCostPremiumBasisAt,
-  formatCnyMoney,
-  formatSignedCny,
-  getExchangeRates,
   isCostRateApiUrlValid,
-  normalizeCostIgnoredNodes,
-  normalizeCostPremiums,
   normalizeCostRateApiUrl,
-  type CostPremiumEntry,
 } from "@/utils/cost";
 import { normalizeNodeIdentityList } from "@/utils/nodeIdentity";
 import {
@@ -144,23 +133,13 @@ const AMBIENT_EFFECT_OPTIONS: Array<{
   { value: "fireworks", label: "烟花" },
 ];
 
-function localDateInputMax() {
-  const now = new Date();
-  return [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    String(now.getDate()).padStart(2, "0"),
-  ].join("-");
-}
-
 const OVERVIEW_RATING_LABEL_FIELDS: Array<{
-  key: OverviewRatingKind;
+  key: Exclude<OverviewRatingKind, "asset">;
   title: string;
-  toggleKey: "showTrafficRating" | "showBandwidthRating" | "showAssetRating";
+  toggleKey: "showTrafficRating" | "showBandwidthRating";
 }> = [
   { key: "traffic", title: "本月流量", toggleKey: "showTrafficRating" },
   { key: "bandwidth", title: "实时带宽", toggleKey: "showBandwidthRating" },
-  { key: "asset", title: "资产概览", toggleKey: "showAssetRating" },
 ];
 
 function sortTasks(tasks: PingTask[]) {
@@ -169,18 +148,6 @@ function sortTasks(tasks: PingTask[]) {
     if (left.id !== right.id) return left.id - right.id;
     return left.name.localeCompare(right.name);
   });
-}
-
-function buildPremiumEntry(
-  amount: number,
-  paidCny?: number,
-  acquiredAt?: string,
-): CostPremiumEntry {
-  return {
-    amount,
-    ...(paidCny != null ? { paidCny } : {}),
-    ...(acquiredAt ? { acquiredAt } : {}),
-  };
 }
 
 function sortClients(clients: AdminClient[]) {
@@ -241,29 +208,16 @@ function pickManagedThemeSettings(settings: ResolvedThemeSettings) {
     homeSortField: settings.homeSortField,
     homeSortDirection: settings.homeSortDirection,
     showCostsToGuests: settings.showCostsToGuests,
-    showCostSummary: settings.showCostSummary,
-    showCostSummaryFloatingButton: settings.showCostSummaryFloatingButton,
     showOverviewRatings: settings.showOverviewRatings,
     showTrafficRating: settings.showTrafficRating,
     showBandwidthRating: settings.showBandwidthRating,
-    showAssetRating: settings.showAssetRating,
     trafficRatingLabels: settings.trafficRatingLabels,
     bandwidthRatingLabels: settings.bandwidthRatingLabels,
-    assetRatingLabels: settings.assetRatingLabels,
     compactShowTrafficTotal: settings.compactShowTrafficTotal,
     compactShowBilling: settings.compactShowBilling,
     compactShowUptime: settings.compactShowUptime,
     showConnections: settings.showConnections,
-    showTodayTrafficPopover: settings.showTodayTrafficPopover,
     hiddenNodes: settings.hiddenNodes,
-    costIgnoredNodes: settings.costIgnoredNodes,
-    // 按键排序:costPremiums 的键序随编辑历史漂移(删掉再加回同一键会排到最后),而 dirty /
-    // reseed 判断都走 JSON.stringify 签名——不排序会把"内容相同、键序不同"误判成有未保存改动。
-    costPremiums: Object.fromEntries(
-      Object.keys(settings.costPremiums)
-        .sort()
-        .map((uuid) => [uuid, settings.costPremiums[uuid]]),
-    ),
     costRateApiUrl: settings.costRateApiUrl,
     enableBackgroundImage: settings.enableBackgroundImage,
     backgroundMediaType: settings.backgroundMediaType,
@@ -289,27 +243,24 @@ type ManagedThemeSettings = ReturnType<typeof pickManagedThemeSettings>;
 // 表单草稿:与托管设置同名同构,仅三处以「编辑态」存储——隐藏/忽略列表在表单里是多行文本
 // (提交时再归一化回数组),三个评级名称合成按 kind 索引的对象(UI 按 OVERVIEW_RATING_LABEL_FIELDS
 // 循环渲染)。其余字段直接透传,不维护第二份键清单。
+type RatingSectionKey = Exclude<OverviewRatingKind, "asset">;
+
 type ThemeDraft = Omit<
   ManagedThemeSettings,
   | "hiddenNodes"
-  | "costIgnoredNodes"
   | "trafficRatingLabels"
   | "bandwidthRatingLabels"
-  | "assetRatingLabels"
 > & {
-  ratingLabels: Record<OverviewRatingKind, string>;
+  ratingLabels: Record<RatingSectionKey, string>;
   hiddenNodesText: string;
-  costIgnoredText: string;
 };
 
 // 服务端设置 → 表单草稿。reseed effect 和重置按钮都经 seedDrafts 走这里。
 function draftFromSettings(settings: ResolvedThemeSettings): ThemeDraft {
   const {
     hiddenNodes,
-    costIgnoredNodes,
     trafficRatingLabels,
     bandwidthRatingLabels,
-    assetRatingLabels,
     ...rest
   } = pickManagedThemeSettings(settings);
   return {
@@ -317,10 +268,8 @@ function draftFromSettings(settings: ResolvedThemeSettings): ThemeDraft {
     ratingLabels: {
       traffic: trafficRatingLabels,
       bandwidth: bandwidthRatingLabels,
-      asset: assetRatingLabels,
     },
     hiddenNodesText: hiddenNodes.join("\n"),
-    costIgnoredText: costIgnoredNodes.join("\n"),
   };
 }
 
@@ -538,126 +487,6 @@ const TaskBindingSection = memo(function TaskBindingSection({
   );
 });
 
-type PremiumDetail = ReturnType<typeof calculateCostSummary>["details"][number];
-
-// 溢价录入列表。memo:编辑其他设置的击键不重渲整表——引用变化只来自
-// costPremiums 切片、搜索结果与汇率加载态。
-const PremiumList = memo(function PremiumList({
-  clients,
-  costPremiums,
-  detailByUuid,
-  rateLoading,
-  acquiredAtMax,
-  onPatchPaid,
-  onPatchAcquiredAt,
-}: {
-  clients: AdminClient[];
-  costPremiums: ThemeDraft["costPremiums"];
-  detailByUuid: Map<string, PremiumDetail>;
-  rateLoading: boolean;
-  acquiredAtMax: string;
-  onPatchPaid: (uuid: string, rawValue: string) => void;
-  onPatchAcquiredAt: (uuid: string, rawValue: string) => void;
-}) {
-  return (
-    <div className="surface-inset max-h-[320px] overflow-y-auto">
-      {clients.map((client) => {
-        const entry = costPremiums[client.uuid];
-        const detail = detailByUuid.get(client.uuid);
-        const referenceLabel = rateLoading
-          ? "计算中"
-          : detail
-            ? detail.counted
-              ? formatCnyMoney(detail.remainingCny)
-              : detail.note || "--"
-            : "--";
-        const canCompute = detail != null && (detail.counted || detail.note === "免费");
-        return (
-          <div
-            key={client.uuid}
-            className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] px-3 py-2 last:border-b-0"
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <Flag region={client.region ?? ""} size={13} />
-              <span
-                className="truncate text-[13px] text-[var(--text-primary)]"
-                title={client.name}
-              >
-                {client.name}
-              </span>
-              <span
-                className="shrink-0 text-[11px] text-[var(--text-tertiary)]"
-                title="该节点当前剩余价值（按账单周期折算，不含溢价）"
-              >
-                {referenceLabel}
-              </span>
-              {entry && (
-                <span
-                  className="shrink-0 text-[11px] font-medium"
-                  style={{
-                    color:
-                      entry.amount > 0
-                        ? "var(--status-error)"
-                        : entry.amount < 0
-                          ? "var(--status-success)"
-                          : "var(--text-tertiary)",
-                  }}
-                  title={
-                    entry.paidCny != null
-                      ? "溢价 = 收购价 − 收购日剩余价值；该折算基准已经固化"
-                      : "旧格式：直接记录的溢价，填写收购价后自动升级"
-                  }
-                >
-                  溢价 {formatSignedCny(entry.amount)}
-                </span>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <input
-                type="number"
-                inputMode="decimal"
-                step="any"
-                min="0"
-                value={entry?.paidCny ?? ""}
-                onChange={(event) => {
-                  // 键入 `-`/`e` 等非法中间态时 value 为空串,不能误当"留空即清除"删掉记录。
-                  if (event.target.validity.badInput) return;
-                  onPatchPaid(client.uuid, event.target.value);
-                }}
-                placeholder="收购价"
-                disabled={!canCompute}
-                aria-label={`${client.name} 的收购价`}
-                title={
-                  canCompute
-                    ? "实际收购价（人民币），留空即清除记录"
-                    : "该节点已忽略或汇率缺失，无法折算剩余价值"
-                }
-                className="surface-inset w-24 px-2 py-1 text-right text-[13px] outline-none disabled:opacity-45"
-              />
-              <input
-                type="date"
-                max={acquiredAtMax}
-                value={entry?.acquiredAt ?? ""}
-                onChange={(event) => onPatchAcquiredAt(client.uuid, event.target.value)}
-                // 与收购价同门槛:汇率/基准未就绪时 patchPremiumAcquiredAt 无法回算,
-                // 放开输入只会被静默丢弃(受控值弹回旧日期)。
-                disabled={!entry || !canCompute}
-                aria-label={`${client.name} 的收购日期`}
-                title={
-                  canCompute
-                    ? "收购日期：修改后会按当前价格、周期、到期日和汇率回算该日剩余价值，重新计算并固化溢价"
-                    : "该节点已忽略或汇率缺失，无法折算剩余价值"
-                }
-                className="surface-inset w-[8.75rem] px-2 py-1 text-[12px] outline-none disabled:opacity-45"
-              />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-});
-
 // 弹窗开关留在这个小组件内，打开面板时不再让整个设置页跟着重渲染。
 const MultiPingNodeConfigControl = memo(function MultiPingNodeConfigControl({
   clients,
@@ -730,7 +559,6 @@ const MultiPingNodeConfigControl = memo(function MultiPingNodeConfigControl({
 });
 
 export function ThemeManage() {
-  const now = useHourlyClock();
   const {
     data: config,
     isLoading: configLoading,
@@ -745,7 +573,6 @@ export function ThemeManage() {
   const [expandedTaskId, setExpandedTaskId] = useState<number | null>(null);
   const [taskSearch, setTaskSearch] = useState("");
   const [nodeSearch, setNodeSearch] = useState("");
-  const [premiumSearch, setPremiumSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -895,132 +722,6 @@ export function ThemeManage() {
     () => filterClients(sortedClients, nodeSearch),
     [nodeSearch, sortedClients],
   );
-  const filteredPremiumClients = useMemo(
-    () => filterClients(sortedClients, premiumSearch),
-    [premiumSearch, sortedClients],
-  );
-
-  // 溢价表格里"当前剩余价值"仅供参考,用已保存的汇率源/忽略名单算(不用草稿里还没保存的
-  // 编辑),口径与资产统计页完全一致(同一个 calculateCostSummary),但不叠加溢价本身。
-  // 刻意用一次性 getNodes 查询而不是 useAllNodeMeta():后者会启动全局节点 store 的实时
-  // 状态轮询(wsStore),设置页只需要静态 meta,不该为一列参考值挂一个常驻轮询。
-  const { data: allMeta = [] } = useQuery({
-    queryKey: ["theme-manage", "node-meta"],
-    queryFn: ({ signal }) => getNodes({ signal }),
-    staleTime: 60_000,
-    retry: 1,
-  });
-  const premiumRateQuery = useQuery({
-    queryKey: ["cost-rates", sourceThemeSettings.costRateApiUrl],
-    queryFn: ({ signal }) => getExchangeRates(sourceThemeSettings.costRateApiUrl, { signal }),
-    staleTime: 60 * 60 * 1000,
-    enabled: allMeta.length > 0,
-    retry: 1,
-  });
-  const premiumDetailByUuid = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof calculateCostSummary>["details"][number]>();
-    if (!premiumRateQuery.data) return map;
-    const summary = calculateCostSummary(
-      allMeta,
-      sourceThemeSettings.costIgnoredNodes,
-      premiumRateQuery.data.rates,
-      undefined,
-      now,
-    );
-    for (const detail of summary.details) map.set(detail.uuid, detail);
-    return map;
-  }, [allMeta, now, sourceThemeSettings.costIgnoredNodes, premiumRateQuery.data]);
-
-  // 使用当前价格、周期、到期日和汇率回算指定收购日的剩余价值；结果只在用户编辑
-  // 收购价/日期时用于固化溢价，不会因后续续费或汇率变化自动改写。
-  const premiumBasisAt = useCallback(
-    (uuid: string, acquiredAt?: string): number | null => {
-      if (!premiumRateQuery.data) return null;
-      if (!acquiredAt || acquiredAt === localDateInputMax()) {
-        const detail = premiumDetailByUuid.get(uuid);
-        if (!detail) return null;
-        if (detail.note === "免费") return 0;
-        return detail.counted ? detail.remainingCny : null;
-      }
-      return calculateCostPremiumBasisAt(
-        allMeta,
-        sourceThemeSettings.costIgnoredNodes,
-        premiumRateQuery.data.rates,
-        uuid,
-        acquiredAt,
-        now,
-      );
-    },
-    [
-      allMeta,
-      now,
-      premiumDetailByUuid,
-      sourceThemeSettings.costIgnoredNodes,
-      premiumRateQuery.data,
-    ],
-  );
-
-  const premiumConfiguredCount = useMemo(
-    () => Object.keys(draft.costPremiums).length,
-    [draft.costPremiums],
-  );
-
-  // 收购价清空即删条目；溢价按收购日的回算剩余价值算出并固化，不随后续续费/汇率漂移。
-  const patchPremiumPaid = useCallback(
-    (uuid: string, rawValue: string) => {
-      editVersionRef.current += 1;
-      setDraft((prev) => {
-        const next = { ...prev.costPremiums };
-        if (rawValue.trim() === "") {
-          if (!(uuid in next)) return prev;
-          delete next[uuid];
-          return { ...prev, costPremiums: next };
-        }
-        const paid = Number(rawValue);
-        if (!Number.isFinite(paid) || paid < 0) return prev;
-        const current = prev.costPremiums[uuid];
-        if (current && Object.is(current.paidCny, paid)) return prev;
-        const acquiredAt = current?.acquiredAt ?? localDateInputMax();
-        const storedBasis =
-          current?.paidCny != null ? current.paidCny - current.amount : Number.NaN;
-        const basis = Number.isFinite(storedBasis)
-          ? storedBasis
-          : premiumBasisAt(uuid, acquiredAt);
-        if (basis == null) return prev;
-        next[uuid] = buildPremiumEntry(
-          calculateCostPremiumAmount(paid, basis, current),
-          paid,
-          acquiredAt,
-        );
-        return { ...prev, costPremiums: next };
-      });
-    },
-    [premiumBasisAt],
-  );
-
-  // 主动修改收购日期时重新回算该日剩余价值并固化新溢价；保存后仍保持固定。
-  const patchPremiumAcquiredAt = useCallback(
-    (uuid: string, rawValue: string) => {
-      editVersionRef.current += 1;
-      setDraft((prev) => {
-        const current = prev.costPremiums[uuid];
-        if (!current) return prev;
-        const acquiredAt = rawValue.trim() || undefined;
-        if (current.acquiredAt === acquiredAt) return prev;
-        let amount = current.amount;
-        if (acquiredAt && current.paidCny != null) {
-          const basis = premiumBasisAt(uuid, acquiredAt);
-          if (basis == null) return prev;
-          amount = calculateCostPremiumAmount(current.paidCny, basis);
-        }
-        const next = { ...prev.costPremiums };
-        next[uuid] = buildPremiumEntry(amount, current.paidCny, acquiredAt);
-        return { ...prev, costPremiums: next };
-      });
-    },
-    [premiumBasisAt],
-  );
-
   const draftHiddenNodes = useMemo(
     () => normalizeNodeIdentityList(draft.hiddenNodesText),
     [draft.hiddenNodesText],
@@ -1047,7 +748,6 @@ export function ThemeManage() {
     const {
       ratingLabels,
       hiddenNodesText,
-      costIgnoredText,
       ...rest
     } = draft;
     return {
@@ -1059,10 +759,7 @@ export function ThemeManage() {
       homeGroupOrder: normalizeHomeGroupOrder(rest.homeGroupOrder),
       trafficRatingLabels: ratingLabels.traffic,
       bandwidthRatingLabels: ratingLabels.bandwidth,
-      assetRatingLabels: ratingLabels.asset,
       hiddenNodes: normalizeNodeIdentityList(hiddenNodesText),
-      costIgnoredNodes: normalizeCostIgnoredNodes(costIgnoredText),
-      costPremiums: normalizeCostPremiums(rest.costPremiums),
       costRateApiUrl: normalizeCostRateApiUrl(rest.costRateApiUrl),
       backgroundImage: normalizeBackgroundUrl(rest.backgroundImage),
       backgroundImageMobile: normalizeBackgroundUrl(rest.backgroundImageMobile),
@@ -1242,7 +939,7 @@ export function ThemeManage() {
     (clientsError instanceof Error ? clientsError.message : null);
   const noTasksYet = !tasksLoading && !clientsLoading && sortedTasks.length === 0;
   const noFilteredTaskMatch = !tasksLoading && !clientsLoading && !noTasksYet && filteredTasks.length === 0;
-  const setRatingLabelDraft = (kind: OverviewRatingKind, value: string) => {
+  const setRatingLabelDraft = (kind: RatingSectionKey, value: string) => {
     editVersionRef.current += 1;
     setDraft((prev) => ({
       ...prev,
@@ -1263,7 +960,6 @@ export function ThemeManage() {
         (draft.backgroundVideo || draft.backgroundVideoDark) ||
         draft.backgroundMediaType === "pond",
     );
-  const acquiredAtMax = localDateInputMax();
 
   return (
     <div className="theme-manage flex flex-col gap-5 py-2">
@@ -2003,13 +1699,6 @@ export function ThemeManage() {
           </div>
           <div className="mt-2 grid gap-3 md:grid-cols-2">
             <ToggleRow
-              field="showTodayTrafficPopover"
-              title="显示今日流量悬浮窗"
-              desc="在大卡片、小卡片与迷你卡片标题旁显示入口；鼠标悬浮或点击可查看今日流量与峰值速度。默认开启。"
-              checked={draft.showTodayTrafficPopover}
-              onPatch={patch}
-            />
-            <ToggleRow
               field="showConnections"
               title="显示连接数（TCP/UDP）"
               desc="在大卡片与小卡片展示实时 TCP / UDP 连接数；需被控端上报，未上报显示 0。默认关闭。"
@@ -2055,115 +1744,34 @@ export function ThemeManage() {
       <InstancePanel
         kicker={<><span className="instance-panel-kicker-num">07</span>花费</>}
         title="服务器花费"
-        description="资产统计页（/assets）使用实时汇率计算年化总支出、月均支出与剩余价值；忽略列表中的节点不会计入费用。两个入口开关都关闭时，直接访问资产页也会跳回首页。"
+        description="控制节点卡片续费价格与价格排序的可见性，以及价格排序使用的实时汇率接口。"
         aside={<CircleDollarSign size={16} />}
       >
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.8fr)]">
-          <div className="flex flex-col gap-3">
-            <ToggleRow
-              field="showCostsToGuests"
-              title="向未登录访客公开费用"
-              desc="关闭后，续费价格、资产统计和价格排序仅登录管理员可见；到期时间仍正常显示。"
-              checked={draft.showCostsToGuests}
-              onPatch={patch}
-            />
-            <ToggleRow
-              field="showCostSummary"
-              title="显示资产页入口按钮"
-              desc="在首页资产概览卡右上角显示进入资产统计页的按钮。"
-              checked={draft.showCostSummary}
-              onPatch={patch}
-            />
-            <ToggleRow
-              field="showCostSummaryFloatingButton"
-              title="显示资产悬浮按钮"
-              desc="卡内入口不可用时（总览隐藏或其开关关闭），以悬浮按钮进入资产统计页。"
-              checked={draft.showCostSummaryFloatingButton}
-              onPatch={patch}
-            />
-            <label className="flex flex-col gap-2">
-              <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-                实时汇率接口
-              </span>
-              <input
-                value={draft.costRateApiUrl}
-                onChange={(event) => patch("costRateApiUrl", event.target.value)}
-                placeholder={DEFAULT_THEME_SETTINGS.costRateApiUrl}
-                aria-invalid={draftCostRateApiUrlInvalid}
-                className="surface-inset w-full px-3 py-2 text-[13px] outline-none"
-              />
-              {draftCostRateApiUrlInvalid && (
-                <span className="text-[12px] text-[var(--status-offline)]">
-                  请输入 http(s) 链接，保存后将回退默认接口
-                </span>
-              )}
-            </label>
-          </div>
-          <label className="flex min-w-0 flex-col gap-2">
+          <ToggleRow
+            field="showCostsToGuests"
+            title="向未登录访客公开费用"
+            desc="关闭后，续费价格和价格排序仅登录管理员可见；到期时间仍正常显示。"
+            checked={draft.showCostsToGuests}
+            onPatch={patch}
+          />
+          <label className="flex flex-col gap-2">
             <span className="text-[12px] font-medium text-[var(--text-secondary)]">
-              忽略计费节点
+              实时汇率接口
             </span>
-            <textarea
-              value={draft.costIgnoredText}
-              onChange={(event) => patch("costIgnoredText", event.target.value)}
-              placeholder="每行一个节点名称 / UUID，也可以用逗号分隔"
-              className="surface-inset min-h-[112px] w-full resize-y px-3 py-2 text-[13px] outline-none"
-            />
-          </label>
-        </div>
-      </InstancePanel>
-
-      <InstancePanel
-        kicker={<><span className="instance-panel-kicker-num">08</span>溢价</>}
-        title="收购溢价"
-        description="填写实际收购价（人民币），系统使用当前价格、周期、到期日和汇率回算收购日的剩余价值，再固化溢价（收购价 − 收购日剩余价值，可正可负）。后续续费和汇率变化不会自动改写；主动修改收购日期时会重新计算并固化。收购日期同时用于溢价月摊与尚未摊销价值；免费节点的收购价全额记为溢价，留空即清除记录。"
-        aside={
-          <div className="text-[11px] text-[var(--text-tertiary)]">
-            {clientsLoading ? "载入中" : `已设置 ${premiumConfiguredCount} 个节点`}
-          </div>
-        }
-      >
-        <div className="flex flex-col gap-3">
-          <label className="surface-inset flex items-center gap-2 px-3 py-2">
-            <Search size={14} className="text-[var(--text-tertiary)]" />
             <input
-              value={premiumSearch}
-              onChange={(event) => setPremiumSearch(event.target.value)}
-              placeholder="搜索节点名称 / UUID / 分组 / 地区"
-              aria-label="搜索节点"
-              className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-[var(--text-tertiary)]"
+              value={draft.costRateApiUrl}
+              onChange={(event) => patch("costRateApiUrl", event.target.value)}
+              placeholder={DEFAULT_THEME_SETTINGS.costRateApiUrl}
+              aria-invalid={draftCostRateApiUrlInvalid}
+              className="surface-inset w-full px-3 py-2 text-[13px] outline-none"
             />
+            {draftCostRateApiUrlInvalid && (
+              <span className="text-[12px] text-[var(--status-offline)]">
+                请输入 http(s) 链接，保存后将回退默认接口
+              </span>
+            )}
           </label>
-
-          {clientsLoading && (
-            <div className="flex min-h-[15vh] items-center justify-center">
-              <Spinner size={24} />
-            </div>
-          )}
-
-          {!clientsLoading && sortedClients.length === 0 && (
-            <div className="theme-manage-empty-state">
-              <span>还没有任何节点。</span>
-            </div>
-          )}
-
-          {!clientsLoading && sortedClients.length > 0 && filteredPremiumClients.length === 0 && (
-            <div className="surface-inset px-4 py-5 text-[13px] text-[var(--text-secondary)]">
-              没有匹配的节点。
-            </div>
-          )}
-
-          {!clientsLoading && filteredPremiumClients.length > 0 && (
-            <PremiumList
-              clients={filteredPremiumClients}
-              costPremiums={draft.costPremiums}
-              detailByUuid={premiumDetailByUuid}
-              rateLoading={premiumRateQuery.isLoading}
-              acquiredAtMax={acquiredAtMax}
-              onPatchPaid={patchPremiumPaid}
-              onPatchAcquiredAt={patchPremiumAcquiredAt}
-            />
-          )}
         </div>
       </InstancePanel>
 

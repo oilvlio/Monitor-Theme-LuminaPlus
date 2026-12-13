@@ -12,7 +12,6 @@ import type {
   PublicConfig,
 } from "@/types/models";
 import { fetchWithTimeout } from "@/utils/abort";
-import type { TrafficMetricSeries } from "@/utils/trafficStats";
 
 const DEFAULT_API_TIMEOUT_MS = 12_000;
 const DEV_MOCK_SESSION_KEY = "monitor-luminaplus:dev-mock";
@@ -744,13 +743,6 @@ export async function getLoadRecords(
   };
 }
 
-export interface TodayTrafficMetricResponse {
-  series: TrafficMetricSeries[];
-  rangeStartMs: number;
-  rangeEndMs: number;
-  intervalSeconds?: number;
-}
-
 async function mapBatches<T, R>(
   items: T[],
   size: number,
@@ -764,65 +756,6 @@ async function mapBatches<T, R>(
   }
   if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
   return output;
-}
-
-export async function getTodayTrafficMetrics(
-  entityIds: string[],
-  startMs: number,
-  endMs: number,
-  options?: ApiCallOptions,
-): Promise<TodayTrafficMetricResponse> {
-  if (entityIds.length === 0) return { series: [], rangeStartMs: startMs, rangeEndMs: endMs };
-  const nodes = await loadMonitorNodes(options, true);
-  const byId = new Map(nodes.map((node) => [String(node.id), node]));
-  const hours = Math.max(1, Math.ceil((endMs - startMs) / 3_600_000));
-  const histories = await mapBatches(entityIds, 4, (uuid) => getHistory(uuid, hours, "metrics", options));
-  const series: TrafficMetricSeries[] = [];
-  let intervalSeconds = 0;
-
-  entityIds.forEach((uuid, index) => {
-    const node = byId.get(uuid);
-    const result = histories[index];
-    const points = result?.status === "fulfilled" ? result.value.metrics ?? [] : [];
-    const inRange = points.filter((point) => point.ts * 1_000 >= startMs && point.ts * 1_000 <= endMs);
-    const nodeInterval =
-      (result?.status === "fulfilled" ? historyStep(result.value) : undefined) ??
-      inferIntervalSeconds(inRange.map((point) => point.ts)) ??
-      0;
-    intervalSeconds = Math.max(intervalSeconds, nodeInterval);
-    const point = (value: number) => [{ time: new Date(endMs).toISOString(), value, count: 1 }];
-    series.push(
-      { metricKey: "traffic.up", client: uuid, points: point(number(node?.day_tx)) },
-      { metricKey: "traffic.down", client: uuid, points: point(number(node?.day_rx)) },
-      {
-        metricKey: "net.out.rate",
-        client: uuid,
-        intervalSeconds: nodeInterval || undefined,
-        points: inRange.map((item) => ({
-          time: new Date(item.ts * 1_000).toISOString(),
-          value: number(item.net_tx),
-          count: 1,
-        })),
-      },
-      {
-        metricKey: "net.in.rate",
-        client: uuid,
-        intervalSeconds: nodeInterval || undefined,
-        points: inRange.map((item) => ({
-          time: new Date(item.ts * 1_000).toISOString(),
-          value: number(item.net_rx),
-          count: 1,
-        })),
-      },
-    );
-  });
-
-  return {
-    series,
-    rangeStartMs: startMs,
-    rangeEndMs: endMs,
-    intervalSeconds: intervalSeconds || undefined,
-  };
 }
 
 export function normalizePingHistory(uuid: string, hours: number, payload: MonitorHistory): PingRecordsResponse {

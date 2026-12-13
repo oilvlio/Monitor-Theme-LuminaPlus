@@ -1,13 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
-import { Link } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleDollarSign } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Flag } from "@/components/ui/Flag";
 import { useAuth } from "@/hooks/useAuth";
 import {
   useAllNodeMeta,
   useHomeNodeSummaries,
-  useNodeOnlineSummaries,
   useNodeStoreStatus,
 } from "@/hooks/useNode";
 import { useHomepagePingOverview } from "@/hooks/usePingOverview";
@@ -19,7 +16,7 @@ import {
   formatByteRate,
   formatByteRateLabel,
 } from "@/utils/format";
-import { calculateCostSummary, formatCnyMoney, getExchangeRates } from "@/utils/cost";
+import { calculateCostSummary, getExchangeRates } from "@/utils/cost";
 import { useHiddenNodeUuids } from "@/hooks/useVisibleNodes";
 import { speedRateColor } from "@/utils/metricTone";
 import {
@@ -36,11 +33,6 @@ import { useHomeSort } from "@/hooks/useHomeSort";
 import { useHomeNodeOrder } from "@/hooks/useHomeNodeOrder";
 import { HOME_SORT_NATURAL_DIRECTION } from "@/utils/homeSort";
 import { useHourlyClock } from "@/hooks/useClock";
-import { preloadAssetsPage } from "@/services/assetsPageLoader";
-import {
-  preloadTodayTrafficStats,
-  TodayTrafficStatsProvider,
-} from "@/hooks/useTodayTrafficStats";
 import { HomeSortControl } from "./HomeSortControl";
 import {
   getOverviewRating,
@@ -50,9 +42,7 @@ import { CompactNodeCard } from "./CompactNodeCard";
 import { MiniNodeCard } from "./MiniNodeCard";
 import { NodeCard } from "./NodeCard";
 import { NodeListView } from "./NodeListView";
-import { RenewalReminder } from "./RenewalReminder";
 import { canViewCosts, type NodeViewMode } from "@/utils/themeSettings";
-import type { RenewalReminderSource } from "@/utils/renewalReminder";
 
 const HomeTaskPingPanel = lazy(() =>
   import("@/components/home/HomeTaskPingPanel").then((module) => ({
@@ -74,11 +64,6 @@ type MiniGridStyle = CSSProperties & { "--mini-card-min-width": string };
 // 标准 UUID 不含逗号，可安全拼成稳定签名。
 const UUID_KEY_SEPARATOR = ",";
 
-type IdleCapableWindow = Window & {
-  requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
-  cancelIdleCallback?: (handle: number) => void;
-};
-
 interface HomeOverview {
   totalNodes: number;
   onlineNodes: number;
@@ -94,22 +79,6 @@ function formatCompactBytes(value: number): string {
   return `${amount}${unit[0]}`;
 }
 
-function TrafficBarsIcon({ size = 19 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 20 20"
-      fill="none"
-      aria-hidden
-    >
-      <rect x="2" y="10" width="4" height="8" rx="1.2" fill="currentColor" />
-      <rect x="8" y="5.5" width="4" height="12.5" rx="1.2" fill="currentColor" />
-      <rect x="14" y="2" width="4" height="16" rx="1.2" fill="currentColor" />
-    </svg>
-  );
-}
-
 // 站点铭牌由 CSS 放进 AppShell 顶部留白，不占概览卡内容流。
 function HomeBrand({ siteName }: { siteName: string }) {
   return (
@@ -123,36 +92,20 @@ function HomeBrand({ siteName }: { siteName: string }) {
 
 function HomeOverviewCards({
   overview,
-  costSummary,
-  costLoading,
   showOverviewRatings,
   showTrafficRating,
   showBandwidthRating,
-  showAssetRating,
   trafficRatingLabels,
   bandwidthRatingLabels,
-  assetRatingLabels,
-  showCosts,
-  showDetailButton,
-  renewalNodes,
   dense,
-  onWarmTraffic,
 }: {
   overview: HomeOverview;
-  costSummary: { remainingCny: number } | null;
-  costLoading: boolean;
   dense: boolean;
   showOverviewRatings: boolean;
   showTrafficRating: boolean;
   showBandwidthRating: boolean;
-  showAssetRating: boolean;
   trafficRatingLabels: string;
   bandwidthRatingLabels: string;
-  assetRatingLabels: string;
-  showCosts: boolean;
-  showDetailButton: boolean;
-  renewalNodes: RenewalReminderSource[];
-  onWarmTraffic: () => void;
 }) {
   const [trafficValue, trafficUnit] = formatBytes(
     overview.trafficUp + overview.trafficDown,
@@ -162,13 +115,6 @@ function HomeOverviewCards({
     overview.totalNodes > 0 ? (overview.onlineNodes / overview.totalNodes) * 100 : 0;
   const offlinePct =
     overview.totalNodes > 0 ? (overview.offlineNodes / overview.totalNodes) * 100 : 0;
-  const remainingValue = !showCosts
-    ? "-"
-    : costSummary
-      ? formatCnyMoney(costSummary.remainingCny)
-      : costLoading
-        ? "计算中"
-        : "—";
   const trafficDetailLabel = `↑ ${formatBytes(overview.trafficUp)} · ↓ ${formatBytes(overview.trafficDown)}`;
   const trafficCompactLabel = `↑${formatCompactBytes(overview.trafficUp)} ↓${formatCompactBytes(overview.trafficDown)}`;
   const bandwidthDetailLabel = `↑ ${formatByteRateLabel(overview.netUp)} · ↓ ${formatByteRateLabel(overview.netDown)}`;
@@ -187,14 +133,6 @@ function HomeOverviewCards({
           kind: "bandwidth",
           value: overview.netUp + overview.netDown,
           customLabels: bandwidthRatingLabels,
-        })
-      : null;
-  const assetRating =
-    showOverviewRatings && showAssetRating && costSummary
-      ? getOverviewRating({
-          kind: "asset",
-          value: costSummary.remainingCny,
-          customLabels: assetRatingLabels,
         })
       : null;
 
@@ -258,20 +196,7 @@ function HomeOverviewCards({
       </article>
 
       <article className="overview-card" data-metric="traffic">
-        <div className="overview-card-head">
-          <span className="overview-card-label" title="按自然月（UTC）统计的本月流量">本月流量</span>
-          <Link
-            to="/traffic"
-            className="overview-card-action"
-            aria-label="打开今日流量统计页"
-            title="今日流量统计"
-            onPointerEnter={onWarmTraffic}
-            onFocus={onWarmTraffic}
-            onClick={onWarmTraffic}
-          >
-            <TrafficBarsIcon />
-          </Link>
-        </div>
+        <span className="overview-card-label" title="按自然月（UTC）统计的本月流量">本月流量</span>
         <div className="overview-card-main">
           <p className="overview-card-value">
             {trafficValue}
@@ -284,20 +209,6 @@ function HomeOverviewCards({
             <span className="overview-card-sub-compact">{trafficCompactLabel}</span>
           </p>
           {renderRating(trafficRating)}
-        </div>
-      </article>
-
-      <article className="overview-card" data-metric="asset">
-        <div className="overview-card-head">
-          <span className="overview-card-label">资产概览</span>
-          {showDetailButton && <RenewalReminder nodes={renewalNodes} />}
-        </div>
-        <div className="overview-card-main">
-          <p className="overview-card-value">{remainingValue}</p>
-        </div>
-        <div className="overview-card-footer">
-          <p className="overview-card-caption">实时汇率计算</p>
-          {renderRating(assetRating)}
         </div>
       </article>
     </section>
@@ -378,9 +289,7 @@ function RegionTabs({
 
 export function NodeGrid() {
   const now = useHourlyClock();
-  const queryClient = useQueryClient();
   const nodes = useHomeNodeSummaries();
-  const nodeOnlineSummaries = useNodeOnlineSummaries();
   const allMeta = useAllNodeMeta();
   const { hydrated: storeHydrated, nodeInfoError } = useNodeStoreStatus();
   const { data: me } = useAuth();
@@ -422,22 +331,6 @@ export function NodeGrid() {
       ),
     [allMeta, me?.logged_in, hiddenUuids],
   );
-  const renewalNodes = useMemo<RenewalReminderSource[]>(() => {
-    const onlineByUuid = new Map(
-      nodeOnlineSummaries.map((node) => [node.uuid, node.online]),
-    );
-    return visibleMeta.map((node) => ({
-      ...node,
-      online: onlineByUuid.get(node.uuid) ?? null,
-    }));
-  }, [nodeOnlineSummaries, visibleMeta]);
-  const trafficUuids = useMemo(
-    () => visibleMeta.map((node) => node.uuid),
-    [visibleMeta],
-  );
-  const warmTrafficPage = useCallback(() => {
-    void preloadTodayTrafficStats(queryClient, trafficUuids, Date.now());
-  }, [queryClient, trafficUuids]);
   // 「名称」排序需要展示名(摘要无 name),从 meta 注入。
   const nameByUuid = useMemo(() => {
     const map = new Map<string, string>();
@@ -486,41 +379,13 @@ export function NodeGrid() {
     };
   }, [visibleNodes]);
   const showHomeOverview = themeSettings.isReady && themeSettings.showHomeOverview;
-  const showTrafficPopover = themeSettings.isReady && themeSettings.showTodayTrafficPopover;
   const hasNodes = visibleMeta.length > 0;
-  // 卡内入口与悬浮入口互斥，避免重复操作入口。
-  const costOverviewNeeded = showHomeOverview && costsVisible && hasNodes;
-  const showCostDetailButton =
-    costOverviewNeeded && themeSettings.isReady && themeSettings.showCostSummary;
-  const showCostFloatingButton =
-    themeSettings.isReady &&
-    costsVisible &&
-    themeSettings.showCostSummaryFloatingButton &&
-    hasNodes &&
-    !showCostDetailButton;
-
-  useEffect(() => {
-    if (!showCostDetailButton && !showCostFloatingButton) return;
-
-    const idleWindow = window as IdleCapableWindow;
-    if (idleWindow.requestIdleCallback) {
-      const handle = idleWindow.requestIdleCallback(preloadAssetsPage, { timeout: 2_000 });
-      return () => idleWindow.cancelIdleCallback?.(handle);
-    }
-
-    // Safari 等无 requestIdleCallback 的浏览器，在首页稳定后再低优先级预取。
-    const handle = window.setTimeout(preloadAssetsPage, 1_000);
-    return () => window.clearTimeout(handle);
-  }, [showCostDetailButton, showCostFloatingButton]);
-
-  // 资产入口存在时预热汇率，供概览、价格排序和资产页复用。
-  const costNeeded = costOverviewNeeded || showCostFloatingButton;
   const rateQuery = useQuery({
     queryKey: ["cost-rates", themeSettings.costRateApiUrl],
     queryFn: ({ signal }) => getExchangeRates(themeSettings.costRateApiUrl, { signal }),
     staleTime: 60 * 60 * 1000,
-    // 「价格」排序也要汇率换算月化价,即便没显示资产卡也得拉一次;但空列表无需拉。
-    enabled: costsVisible && (costNeeded || sortField === "price") && hasNodes,
+    // 「价格」排序需要汇率换算月化价；空列表无需拉取。
+    enabled: costsVisible && sortField === "price" && hasNodes,
     retry: 1,
   });
   const costSummary = useMemo(
@@ -546,7 +411,6 @@ export function NodeGrid() {
     }
     return map;
   }, [costSummary]);
-  const costLoading = costNeeded && rateQuery.isLoading;
   const groupOptions = useMemo(
     () =>
       sortHomeGroupOptions(
@@ -636,25 +500,22 @@ export function NodeGrid() {
               {mode === "mini" ? (
                 <MiniNodeCard
                   uuid={uuid}
-                  showTodayTraffic={showTrafficPopover}
                   showCosts={costsVisible}
                 />
               ) : mode === "compact" ? (
                 <CompactNodeCard
                   uuid={uuid}
-                  showTodayTraffic={showTrafficPopover}
                   showCosts={costsVisible}
                 />
               ) : (
                 <NodeCard
                   uuid={uuid}
-                  showTodayTraffic={showTrafficPopover}
                   showCosts={costsVisible}
                 />
               )}
             </div>
           )),
-    [costsVisible, orderedUuids, mode, showTrafficPopover],
+    [costsVisible, orderedUuids, mode],
   );
   const showGroupTabs =
     themeSettings.isReady && themeSettings.showGroupTabs && groupOptions.length > 0;
@@ -701,39 +562,19 @@ export function NodeGrid() {
     );
   }
 
-  // 资产页悬浮入口 + 首页概览卡在「空节点」与正常两个分支里完全一致，提取一次复用。
+  // 首页概览卡在「空节点」与正常两个分支里完全一致，提取一次复用。
   const homeHeader = (
     <>
-      {showCostFloatingButton && (
-        <Link
-          to="/assets"
-          className="cost-summary-ball show"
-          aria-label="打开资产统计页"
-          title="资产统计"
-        >
-          <span className="cost-summary-ball-icon" aria-hidden>
-            <CircleDollarSign size={16} />
-          </span>
-        </Link>
-      )}
       <HomeBrand siteName={siteName} />
       {showHomeOverview && (
         <HomeOverviewCards
           overview={overview}
           dense={mode === "mini" || mode === "list"}
-          showDetailButton={showCostDetailButton}
-          showCosts={costsVisible}
-          renewalNodes={renewalNodes}
-          costSummary={costSummary}
-          costLoading={costLoading}
           showOverviewRatings={themeSettings.showOverviewRatings}
           showTrafficRating={themeSettings.showTrafficRating}
           showBandwidthRating={themeSettings.showBandwidthRating}
-          showAssetRating={themeSettings.showAssetRating}
           trafficRatingLabels={themeSettings.trafficRatingLabels}
           bandwidthRatingLabels={themeSettings.bandwidthRatingLabels}
-          assetRatingLabels={themeSettings.assetRatingLabels}
-          onWarmTraffic={warmTrafficPage}
         />
       )}
     </>
@@ -779,10 +620,6 @@ export function NodeGrid() {
       </Suspense>
       {isList ? (
         <NodeListView uuids={orderedUuids} showCosts={costsVisible} />
-      ) : showTrafficPopover ? (
-        <TodayTrafficStatsProvider uuids={trafficUuids}>
-          {gridElement}
-        </TodayTrafficStatsProvider>
       ) : (
         gridElement
       )}

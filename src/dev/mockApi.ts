@@ -218,15 +218,11 @@ function defaultThemeSettings() {
     showRegionBar: true,
     showCardGroup: true,
     enableHomeSort: true,
-    showCostSummary: true,
-    showCostSummaryFloatingButton: true,
     showCostsToGuests: true,
     showOverviewRatings: true,
     showTrafficRating: true,
     showBandwidthRating: true,
-    showAssetRating: true,
     showPingChart: true,
-    showTodayTrafficPopover: true,
     homepagePingBindings: { "2": ["1", "2", "3", "4", "5"] },
   };
 }

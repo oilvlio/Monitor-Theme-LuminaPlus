@@ -30,7 +30,6 @@ import { MetricBar } from "./MetricBar";
 import { LatencyBars } from "./LatencyBars";
 import { QualityBars } from "./QualityBars";
 import { CanvasStrip, mixSrgbTowardWhite, safeCanvasColor } from "./CanvasStrip";
-import { NodeTodayTrafficPopover } from "./NodeTodayTrafficPopover";
 import { TrafficQuotaLabel } from "./TrafficQuotaLabel";
 import type { TrafficResetDisplay } from "@/utils/trafficReset";
 import {
@@ -54,11 +53,9 @@ type DisplayTag = { label: string; color: string };
 
 export const NodeCard = memo(function NodeCard({
   uuid,
-  showTodayTraffic = true,
   showCosts = true,
 }: {
   uuid: string;
-  showTodayTraffic?: boolean;
   showCosts?: boolean;
 }) {
   const { resolvedAppearance } = usePreferences();
@@ -117,7 +114,6 @@ export const NodeCard = memo(function NodeCard({
           node={node}
           subtitle={subtitle}
           osName={osName}
-          showTodayTraffic={showTodayTraffic}
         />
 
         <div className="server-card-stack">
@@ -198,12 +194,10 @@ function NodeCardHeader({
   node,
   subtitle,
   osName,
-  showTodayTraffic,
 }: {
   node: NodeCardNode;
   subtitle: string;
   osName: string;
-  showTodayTraffic: boolean;
 }) {
   const detailLabels = nodeDetailLinkLabels(node.name, osName);
   return (
@@ -231,7 +225,6 @@ function NodeCardHeader({
         )}
       </div>
       <div className="server-card-actions">
-        {showTodayTraffic && <NodeTodayTrafficPopover uuid={node.uuid} />}
         <Link
           to={`/instance/${encodeURIComponent(node.uuid)}`}
           className="server-card-detail-link"
