@@ -31,7 +31,7 @@ export function HomeTaskPingPanel({ nodeUuids }: { nodeUuids: string[] }) {
 
   const nameByUuid = useMemo(() => {
     const map = new Map<string, string>();
-    for (const node of allMeta) map.set(node.uuid, node.name?.trim() || node.uuid);
+    for (const node of allMeta) { const id = String(node.id); map.set(id, node.name?.trim() || id); }
     return map;
   }, [allMeta]);
 

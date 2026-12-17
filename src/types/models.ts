@@ -10,6 +10,15 @@ const looseNumber = z
   .union([z.number(), z.string()])
   .transform((v) => (typeof v === "number" ? v : Number.parseFloat(v) || 0))
   .catch(0);
+const optionalFiniteNumber = z
+  .union([z.number(), z.string()])
+  .nullish()
+  .transform((v) => {
+    if (v == null || v === "") return undefined;
+    const n = typeof v === "number" ? v : Number.parseFloat(v);
+    return Number.isFinite(n) ? n : undefined;
+  })
+  .optional();
 const looseBool = z
   .union([z.boolean(), z.number(), z.string()])
   .transform((v) => {
@@ -34,57 +43,103 @@ const looseBool = z
   })
   .catch(false);
 
-export const NodeInfoSchema = z
+export const MonitorMetricsSchema = z
   .object({
-    uuid: z.string(),
-    name: looseString.default(""),
-    group: z.union([z.string(), z.number()]).nullish().transform((v) => (v == null ? "" : String(v))),
-    region: z.union([z.string(), z.number()]).nullish().transform((v) => (v == null ? "" : String(v))),
-    hidden: looseBool.default(false),
-    cpu_name: looseString.default(""),
-    cpu_cores: looseNumber.default(0),
-    arch: looseString.default(""),
-    virtualization: looseString.default(""),
-    os: looseString.default(""),
-    kernel_version: looseString.default(""),
-    gpu_name: looseString.default(""),
-    mem_total: looseNumber.default(0),
-    swap_total: looseNumber.default(0),
-    disk_total: looseNumber.default(0),
-    weight: looseNumber.default(0),
-    price: looseNumber.default(0),
-    billing_cycle: z.union([z.string(), z.number()]).nullish().transform((v) => (v == null ? "" : String(v))),
-    auto_renewal: looseBool.default(false),
-    currency: looseString.default(""),
-    expired_at: z.union([z.string(), z.number()]).nullish().transform((v) => (v == null ? "" : String(v))),
-    tags: looseString.default(""),
-    public_remark: looseString.default(""),
-    traffic_limit: looseNumber.default(0),
-    traffic_limit_type: looseString.default(""),
-    traffic_reset_day: looseNumber.optional(),
-    ipv4: looseString.default(""),
-    ipv6: looseString.default(""),
-    created_at: looseString.default(""),
-    updated_at: looseString.default(""),
+    uptime: looseNumber.optional(),
+    cpu: looseNumber.optional(),
+    load: z.array(looseNumber).optional(),
+    mem_total: looseNumber.optional(),
+    mem_used: looseNumber.optional(),
+    swap_total: looseNumber.optional(),
+    swap_used: looseNumber.optional(),
+    disk_total: looseNumber.optional(),
+    disk_used: looseNumber.optional(),
+    net_rx: looseNumber.optional(),
+    net_tx: looseNumber.optional(),
+    month_rx: looseNumber.optional(),
+    month_tx: looseNumber.optional(),
+    total_rx: looseNumber.optional(),
+    total_tx: looseNumber.optional(),
+    tcp: looseNumber.optional(),
+    udp: looseNumber.optional(),
+    procs: looseNumber.optional(),
   })
   .passthrough();
 
-export type NodeInfo = z.output<typeof NodeInfoSchema>;
+export type MonitorMetrics = z.output<typeof MonitorMetricsSchema>;
 
-export interface NodeRealtime {
-  cpu: { usage: number };
-  ram: { total: number; used: number };
-  swap: { total: number; used: number };
-  load: { load1: number; load5: number; load15: number };
-  disk: { total: number; used: number };
-  network: { up: number; down: number; totalUp: number; totalDown: number; monthUp?: number; monthDown?: number };
-  connections: { tcp: number; udp: number };
-  uptime: number;
-  process: number;
-  updated_at?: string | number;
+/** Monitor 原生节点契约（含 cf-vps-monitor 可选的自然月流量扩展字段）。 */
+export const MonitorNodeSchema = z
+  .object({
+    id: z.number(),
+    name: looseString.default(""),
+    group: z.union([z.string(), z.number()]).nullish().transform((v) => (v == null ? "" : String(v))),
+    sort: looseNumber.default(0),
+    public: looseBool.default(true),
+    online: looseBool.default(false),
+    country: z.union([z.string(), z.number()]).nullish().transform((v) => (v == null ? "" : String(v).toUpperCase())),
+    last_seen: looseNumber.default(0),
+    last_seen_ago: optionalFiniteNumber,
+    metrics: MonitorMetricsSchema.nullable().optional(),
+    os: looseString.default(""),
+    kernel: looseString.default(""),
+    arch: looseString.default(""),
+    virt: looseString.default(""),
+    cpu_name: looseString.default(""),
+    cpu_cores: looseNumber.default(0),
+    mem_total: looseNumber.default(0),
+    swap_total: looseNumber.default(0),
+    disk_total: looseNumber.default(0),
+    agent_version: looseString.optional(),
+    price: looseNumber.default(0),
+    currency: looseString.default(""),
+    billing_cycle: z.union([z.string(), z.number()]).nullish().transform((v) => (v == null ? "" : String(v))),
+    expires_at: z.union([z.string(), z.number()]).nullish().transform((v) => (v == null ? "" : String(v))),
+    expires_in: optionalFiniteNumber,
+    traffic_limit: looseNumber.default(0),
+    traffic_mode: looseString.default("sum"),
+    traffic_reset_day: looseNumber.default(1),
+    month_start: looseString.optional(),
+    month_rx: optionalFiniteNumber,
+    month_tx: optionalFiniteNumber,
+    month_used: optionalFiniteNumber,
+    day_rx: optionalFiniteNumber,
+    day_tx: optionalFiniteNumber,
+    total_rx: optionalFiniteNumber,
+    total_tx: optionalFiniteNumber,
+    /** cf-vps-monitor 扩展字段：自然月流量（原版 monitor 不下发时保持 undefined）。 */
+    natural_month_rx: optionalFiniteNumber,
+    natural_month_tx: optionalFiniteNumber,
+    natural_month_start: z.string().nullish().transform((v) => (typeof v === "string" && v ? v : undefined)).optional(),
+    /** 仅登录后下发（公开视图省略）。 */
+    ipv4: looseString.optional(),
+    ipv6: looseString.optional(),
+    /** 私有备注：仅登录后下发，公开主题不展示。 */
+    remark: looseString.optional(),
+    /** 公开备注（monitor 1.3.2+）。 */
+    public_remark: looseString.default(""),
+  })
+  .passthrough();
+
+export type MonitorNode = z.output<typeof MonitorNodeSchema>;
+
+/**
+ * 去掉 passthrough 带来的索引签名，并排除与 NodeMetrics 冲突的 online。
+ * 不能直接用 Omit<MonitorNode, "online">：对带索引签名的类型 Omit 会丢掉所有已知字段。
+ */
+export type MonitorNodeBase = {
+  [K in keyof MonitorNode as string extends K ? never : number extends K ? never : K extends "online" ? never : K]: MonitorNode[K];
+};
+
+export interface MonitorMeResponse {
+  authed?: boolean;
+  github?: boolean;
+  history_days?: number;
+  site_name?: string;
+  public_page?: boolean;
 }
 
-/** 展示用模型:扁平化的节点信息 + 实时指标 + 在线标志。 */
+/** 展示用实时指标：直接由 MonitorNode + MonitorNode.metrics 扁平化派生。 */
 export interface NodeMetrics {
   online: boolean | null;
   cpuPct: number;
@@ -98,10 +153,13 @@ export interface NodeMetrics {
   diskPct: number;
   netUp: number;
   netDown: number;
+  /** 账期流量（来自 MonitorNode.month_tx / month_rx）。 */
   trafficUp: number;
   trafficDown: number;
-  monthUp?: number;
-  monthDown?: number;
+  /** cf-vps-monitor 扩展的自然月流量（仅用于首页顶栏汇总）。 */
+  naturalMonthUp?: number;
+  naturalMonthDown?: number;
+  naturalMonthStart?: string;
   uptime: number;
   load1: number;
   load5: number;

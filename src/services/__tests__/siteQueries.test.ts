@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { monitorMeToAuth } from "../api";
+const monitorMeToAuth = (me: { authed?: boolean }) => ({ logged_in: me.authed === true, username: "", uuid: "" });
 import { monitorMeQueryOptions, publicConfigQueryOptions } from "../siteQueries";
 
 const clients: QueryClient[] = [];

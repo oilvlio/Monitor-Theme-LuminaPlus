@@ -1,12 +1,10 @@
-import type { NodeInfo, NodeMetrics, NodeRealtime, TrafficTrendSample } from "@/types/models";
-import { getNodes, getNodesLatestStatus, hasFreshLiveSnapshot, monitorNodeToInfo, monitorNodeToRealtime, subscribeLiveSnapshots } from "@/services/api";
-import type { MonitorNode } from "@/services/api";
+import type { MonitorNode, NodeMetrics, TrafficTrendSample } from "@/types/models";
+import { getNodes, hasFreshLiveSnapshot, subscribeLiveSnapshots } from "@/services/api";
 
 type Listener = () => void;
-type RealtimePayload = Record<string, unknown>;
 
 interface State {
-  metaByUuid: Record<string, NodeInfo>;
+  metaByUuid: Record<string, MonitorNode>;
   metricsByUuid: Record<string, NodeMetrics>;
   trafficTrends: Record<string, NodeTrafficTrend>;
   order: string[];
@@ -22,14 +20,17 @@ export interface StoreStatusSnapshot {
 export interface HomeNodeSummary {
   uuid: string;
   group: string;
-  region: string;
-  hidden: boolean;
-  weight: number;
+  country: string;
+  public: boolean;
+  sort: number;
   online: boolean | null;
+  /** 账期流量（MonitorNode.month_tx / month_rx）。 */
   trafficUp: number;
   trafficDown: number;
-  monthUp?: number;
-  monthDown?: number;
+  /** cf-vps-monitor 自然月流量扩展（仅用于首页顶栏汇总）。 */
+  naturalMonthUp?: number;
+  naturalMonthDown?: number;
+  naturalMonthStart?: string;
   netUp: number;
   netDown: number;
 }
@@ -56,10 +57,7 @@ interface NodeTrafficTrend {
   };
 }
 
-const LIVE_STATUS_REFRESH_INTERVAL_MS = 2_000;
-const NODE_INFO_REFRESH_INTERVAL_MS = 30_000;
-// 较短超时可让 half-open 连接尽快重试。
-const LIVE_STATUS_REQUEST_TIMEOUT_MS = 8_000;
+const FALLBACK_REFRESH_INTERVAL_MS = 2_000;
 const SCROLL_IDLE_DELAY_MS = 160;
 const TRAFFIC_TREND_SAMPLE_COUNT = 18;
 const EMPTY_TRAFFIC_TREND_SAMPLE: TrafficTrendSample = {
@@ -98,49 +96,17 @@ function emptyState(): State {
   };
 }
 
-function emptyMetrics(info: NodeInfo, online: boolean | null): NodeMetrics {
-  return {
-    online,
-    cpuPct: 0,
-    ramUsed: 0,
-    ramTotal: info.mem_total,
-    ramPct: 0,
-    swapUsed: 0,
-    swapTotal: info.swap_total,
-    diskUsed: 0,
-    diskTotal: info.disk_total,
-    diskPct: 0,
-    netUp: 0,
-    netDown: 0,
-    trafficUp: 0,
-    trafficDown: 0,
-    uptime: 0,
-    load1: 0,
-    load5: 0,
-    load15: 0,
-    process: 0,
-    connectionsTcp: 0,
-    connectionsUdp: 0,
-    updatedAt: 0,
-  };
+function asNumber(value: unknown, fallback = 0): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
 }
 
-function alignEmptyMetricsTotals(metrics: NodeMetrics, info: NodeInfo): NodeMetrics {
-  if (metrics.updatedAt > 0) return metrics;
-  if (
-    metrics.ramTotal === info.mem_total &&
-    metrics.swapTotal === info.swap_total &&
-    metrics.diskTotal === info.disk_total
-  ) {
-    return metrics;
-  }
-
-  return {
-    ...metrics,
-    ramTotal: info.mem_total,
-    swapTotal: info.swap_total,
-    diskTotal: info.disk_total,
-  };
+function asOptionalFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 // 账期流量直接跟随后端计数器下降；0 视为本帧缺样，避免局部帧闪零。
@@ -156,36 +122,78 @@ export function resolveNaturalMonthTotal(
   return typeof raw === "number" && Number.isFinite(raw) ? raw : previous;
 }
 
-function resolveTrafficTotals(previous: NodeMetrics, nextUp: number, nextDown: number) {
-  return {
-    up: resolveTrafficTotal(previous.trafficUp, nextUp),
-    down: resolveTrafficTotal(previous.trafficDown, nextDown),
-  };
+function toTimestamp(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return value > 1_000_000_000_000 ? value : value * 1000;
 }
 
-function mergeRealtime(
-  metrics: NodeMetrics,
-  rt: NodeRealtime,
-  online: boolean,
+/** 直接从 Monitor 原生节点对象派生展示指标（无 Komari 投影层）。 */
+export function deriveNodeMetrics(
+  node: MonitorNode,
+  previous?: NodeMetrics,
 ): NodeMetrics {
-  const ramUsed = rt.ram.used;
-  const ramTotal = rt.ram.total;
-  const swapUsed = rt.swap.used;
-  const swapTotal = rt.swap.total;
-  const diskUsed = rt.disk.used;
-  const diskTotal = rt.disk.total;
-  const updatedAt = toTimestamp(rt.updated_at);
-  const trafficTotals = resolveTrafficTotals(
-    metrics,
-    rt.network?.totalUp ?? 0,
-    rt.network?.totalDown ?? 0,
+  const m = node.metrics;
+  const online = Boolean(node.online);
+  const rawMonthTx = asNumber(node.month_tx, asNumber(m?.month_tx));
+  const rawMonthRx = asNumber(node.month_rx, asNumber(m?.month_rx));
+  const trafficUp = resolveTrafficTotal(previous?.trafficUp ?? 0, rawMonthTx);
+  const trafficDown = resolveTrafficTotal(previous?.trafficDown ?? 0, rawMonthRx);
+  const naturalMonthUp = resolveNaturalMonthTotal(
+    previous?.naturalMonthUp,
+    asOptionalFiniteNumber(node.natural_month_tx),
   );
-  const monthUp = resolveNaturalMonthTotal(metrics.monthUp, rt.network?.monthUp);
-  const monthDown = resolveNaturalMonthTotal(metrics.monthDown, rt.network?.monthDown);
+  const naturalMonthDown = resolveNaturalMonthTotal(
+    previous?.naturalMonthDown,
+    asOptionalFiniteNumber(node.natural_month_rx),
+  );
+  const naturalMonthStart =
+    typeof node.natural_month_start === "string" && node.natural_month_start
+      ? node.natural_month_start
+      : previous?.naturalMonthStart;
+
+  if (!online || !m) {
+    const updatedAt = toTimestamp(node.last_seen);
+    return {
+      online: false,
+      cpuPct: 0,
+      ramUsed: 0,
+      ramTotal: asNumber(node.mem_total),
+      ramPct: 0,
+      swapUsed: 0,
+      swapTotal: asNumber(node.swap_total),
+      diskUsed: 0,
+      diskTotal: asNumber(node.disk_total),
+      diskPct: 0,
+      netUp: 0,
+      netDown: 0,
+      trafficUp,
+      trafficDown,
+      naturalMonthUp,
+      naturalMonthDown,
+      naturalMonthStart,
+      uptime: 0,
+      load1: 0,
+      load5: 0,
+      load15: 0,
+      process: 0,
+      connectionsTcp: 0,
+      connectionsUdp: 0,
+      updatedAt: updatedAt > 0 ? updatedAt : (previous?.updatedAt ?? 0),
+    };
+  }
+
+  const load = Array.isArray(m.load) ? m.load : [];
+  const ramTotal = asNumber(m.mem_total, asNumber(node.mem_total));
+  const ramUsed = asNumber(m.mem_used);
+  const swapTotal = asNumber(m.swap_total, asNumber(node.swap_total));
+  const swapUsed = asNumber(m.swap_used);
+  const diskTotal = asNumber(m.disk_total, asNumber(node.disk_total));
+  const diskUsed = asNumber(m.disk_used);
+  const updatedAt = toTimestamp(node.last_seen) || Date.now();
 
   return {
-    online,
-    cpuPct: rt.cpu?.usage ?? 0,
+    online: true,
+    cpuPct: asNumber(m.cpu),
     ramUsed,
     ramTotal,
     ramPct: ramTotal > 0 ? (ramUsed / ramTotal) * 100 : 0,
@@ -194,20 +202,21 @@ function mergeRealtime(
     diskUsed,
     diskTotal,
     diskPct: diskTotal > 0 ? (diskUsed / diskTotal) * 100 : 0,
-    netUp: rt.network?.up ?? 0,
-    netDown: rt.network?.down ?? 0,
-    trafficUp: trafficTotals.up,
-    trafficDown: trafficTotals.down,
-    monthUp,
-    monthDown,
-    uptime: rt.uptime ?? 0,
-    load1: rt.load?.load1 ?? 0,
-    load5: rt.load?.load5 ?? 0,
-    load15: rt.load?.load15 ?? 0,
-    process: rt.process ?? 0,
-    connectionsTcp: rt.connections?.tcp ?? 0,
-    connectionsUdp: rt.connections?.udp ?? 0,
-    updatedAt: updatedAt > 0 ? updatedAt : metrics.updatedAt,
+    netUp: asNumber(m.net_tx),
+    netDown: asNumber(m.net_rx),
+    trafficUp,
+    trafficDown,
+    naturalMonthUp,
+    naturalMonthDown,
+    naturalMonthStart,
+    uptime: asNumber(m.uptime),
+    load1: asNumber(load[0]),
+    load5: asNumber(load[1]),
+    load15: asNumber(load[2]),
+    process: asNumber(m.procs),
+    connectionsTcp: asNumber(m.tcp),
+    connectionsUdp: asNumber(m.udp),
+    updatedAt,
   };
 }
 
@@ -227,8 +236,9 @@ function shallowEqualMetrics(a: NodeMetrics, b: NodeMetrics) {
     a.netDown === b.netDown &&
     a.trafficUp === b.trafficUp &&
     a.trafficDown === b.trafficDown &&
-    a.monthUp === b.monthUp &&
-    a.monthDown === b.monthDown &&
+    a.naturalMonthUp === b.naturalMonthUp &&
+    a.naturalMonthDown === b.naturalMonthDown &&
+    a.naturalMonthStart === b.naturalMonthStart &&
     a.uptime === b.uptime &&
     a.load1 === b.load1 &&
     a.load5 === b.load5 &&
@@ -240,37 +250,34 @@ function shallowEqualMetrics(a: NodeMetrics, b: NodeMetrics) {
   );
 }
 
-function shallowEqualNodeInfo(a: NodeInfo, b: NodeInfo) {
+function shallowEqualMonitorNode(a: MonitorNode, b: MonitorNode) {
   return (
-    a.uuid === b.uuid &&
+    a.id === b.id &&
     a.name === b.name &&
     a.group === b.group &&
-    a.region === b.region &&
-    a.hidden === b.hidden &&
-    a.ipv4 === b.ipv4 &&
-    a.ipv6 === b.ipv6 &&
+    a.country === b.country &&
+    a.public === b.public &&
     a.cpu_name === b.cpu_name &&
     a.cpu_cores === b.cpu_cores &&
     a.arch === b.arch &&
-    a.virtualization === b.virtualization &&
+    a.virt === b.virt &&
     a.os === b.os &&
-    a.kernel_version === b.kernel_version &&
-    a.gpu_name === b.gpu_name &&
+    a.kernel === b.kernel &&
     a.mem_total === b.mem_total &&
     a.swap_total === b.swap_total &&
     a.disk_total === b.disk_total &&
-    a.weight === b.weight &&
+    a.sort === b.sort &&
     a.price === b.price &&
     a.billing_cycle === b.billing_cycle &&
-    a.auto_renewal === b.auto_renewal &&
     a.currency === b.currency &&
-    a.expired_at === b.expired_at &&
-    a.tags === b.tags &&
+    a.expires_at === b.expires_at &&
     a.public_remark === b.public_remark &&
     a.traffic_limit === b.traffic_limit &&
-    a.traffic_limit_type === b.traffic_limit_type &&
-    a.created_at === b.created_at
-    // updated_at 是未展示的心跳字段，不应触发整个节点列表重渲染。
+    a.traffic_mode === b.traffic_mode &&
+    a.traffic_reset_day === b.traffic_reset_day &&
+    a.month_start === b.month_start &&
+    a.natural_month_start === b.natural_month_start
+    // last_seen / metrics / 流量计数在 NodeMetrics 中单独比较，避免元数据订阅无效重渲染。
   );
 }
 
@@ -377,7 +384,7 @@ let visibleNodeUuidsSnapshot: string[] = [];
 let visibleNodeUuidsSnapshotVersion = -1;
 let visibleNodeUuidsWithHiddenSnapshot: string[] = [];
 let visibleNodeUuidsWithHiddenSnapshotVersion = -1;
-let allNodeMetaSnapshot: NodeInfo[] = [];
+let allNodeMetaSnapshot: MonitorNode[] = [];
 let allNodeMetaSnapshotVersion = -1;
 let homeNodeSummariesSnapshot: HomeNodeSummary[] = [];
 let homeNodeSummariesSnapshotVersion = -1;
@@ -434,9 +441,7 @@ function commit(next: State, touches: CommitTouches = {}) {
         )
       : false);
   state = next;
-  // 派生快照以 storeVersion 作缓存键。
   storeVersion += 1;
-  // 空集合也是 truthy，需检查内容才能避免误广播。
   const homeTouched =
     Boolean(touches.nodeList || touches.allNodes) ||
     hasAny(touches.meta) ||
@@ -450,12 +455,8 @@ function commit(next: State, touches: CommitTouches = {}) {
     emitListeners(nodeOnlineSummaryListeners);
   }
   if (touches.storeStatus) emitListeners(storeStatusListeners);
-  if (touches.meta) {
-    emitMappedListeners(nodeMetaListeners, touches.meta);
-  }
-  if (touches.metrics) {
-    emitMappedListeners(nodeMetricsListeners, touches.metrics);
-  }
+  if (touches.meta) emitMappedListeners(nodeMetaListeners, touches.meta);
+  if (touches.metrics) emitMappedListeners(nodeMetricsListeners, touches.metrics);
   if (touches.trafficTrends) emitMappedListeners(trafficTrendListeners, touches.trafficTrends);
 }
 
@@ -480,209 +481,59 @@ function ensureScrollTrackingStarted() {
   window.addEventListener("scroll", markScrollActivity, { passive: true });
 }
 
-function asNumber(value: unknown, fallback = 0): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return fallback;
+let hydrated = false;
+let nodeInfoError = false;
+let syncPromise: Promise<void> | null = null;
+let syncController: AbortController | null = null;
+
+function sortNodes(nodes: MonitorNode[]) {
+  return [...nodes].sort((left, right) => (left.sort ?? 0) - (right.sort ?? 0));
 }
 
-// 自然月流量和账期流量不同：0 是月初的合法读数，字段缺失时必须回 undefined，
-// 让 mergeRealtime 沿用上一个值，而不是把本月流量清零。
-function asOptionalNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
-function asRecord(value: unknown): RealtimePayload {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as RealtimePayload)
-    : {};
-}
-
-function asBoolean(value: unknown, fallback: boolean): boolean {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "number") return value !== 0;
-  if (typeof value === "string") {
-    const normalized = value.trim().toLowerCase();
-    if (normalized === "" || normalized === "0" || normalized === "false") return false;
-    if (normalized === "1" || normalized === "true") return true;
-  }
-  return fallback;
-}
-
-function resolveOnline(rawRecord: unknown): boolean {
-  if (rawRecord == null) return false;
-  if (typeof rawRecord === "boolean") return rawRecord;
-  const record = asRecord(rawRecord);
-  return asBoolean(record.online, Object.keys(record).length > 0);
-}
-
-function toTimestamp(value: string | number | undefined): number {
-  if (typeof value === "number") {
-    return value > 1_000_000_000_000 ? value : value * 1000;
-  }
-  if (!value) return 0;
-  const numeric = Number(value);
-  if (Number.isFinite(numeric) && numeric > 0) {
-    return numeric > 1_000_000_000_000 ? numeric : numeric * 1000;
-  }
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-// 旧扁平协议的 connections 是 TCP+UDP 合计。
-export function resolveFlatConnectionsTcp(payload: RealtimePayload): number {
-  if (payload.connections_tcp != null) return asNumber(payload.connections_tcp);
-  return Math.max(0, asNumber(payload.connections) - asNumber(payload.connections_udp));
-}
-
-export function normalizeRealtime(
-  raw: unknown,
-  meta: NodeInfo,
-  metrics: NodeMetrics,
-): NodeRealtime | null {
-  const payload = asRecord(raw);
-  if (Object.keys(payload).length === 0) return null;
-
-  const cpu = asRecord(payload.cpu);
-  const ram = asRecord(payload.ram);
-  const swap = asRecord(payload.swap);
-  const load = asRecord(payload.load);
-  const disk = asRecord(payload.disk);
-  const network = asRecord(payload.network);
-  const connections = asRecord(payload.connections);
-  const hasNestedShape =
-    Object.keys(cpu).length > 0 ||
-    Object.keys(ram).length > 0 ||
-    Object.keys(network).length > 0;
-
-  if (hasNestedShape) {
-    return {
-      cpu: { usage: asNumber(cpu.usage) },
-      ram: {
-        total: asNumber(ram.total, metrics.ramTotal || meta.mem_total),
-        used: asNumber(ram.used),
-      },
-      swap: {
-        total: asNumber(swap.total, metrics.swapTotal || meta.swap_total),
-        used: asNumber(swap.used),
-      },
-      load: {
-        load1: asNumber(load.load1),
-        load5: asNumber(load.load5),
-        load15: asNumber(load.load15),
-      },
-      disk: {
-        total: asNumber(disk.total, metrics.diskTotal || meta.disk_total),
-        used: asNumber(disk.used),
-      },
-      network: {
-        up: asNumber(network.up),
-        down: asNumber(network.down),
-        totalUp: asNumber(network.totalUp),
-        totalDown: asNumber(network.totalDown),
-        // /api/nodes 与 WS 帧都在 network 里带自然月流量；之前这里重建对象时丢掉了，
-        // mergeRealtime 永远拿不到 monthUp/monthDown，首页就退回账期流量（273G）。
-        monthUp: asOptionalNumber(network.monthUp),
-        monthDown: asOptionalNumber(network.monthDown),
-      },
-      connections: {
-        tcp: asNumber(connections.tcp),
-        udp: asNumber(connections.udp),
-      },
-      uptime: asNumber(payload.uptime),
-      process: asNumber(payload.process),
-      updated_at: (payload.updated_at ?? payload.time) as string | number | undefined,
-    };
-  }
-
-  return {
-    cpu: { usage: asNumber(payload.cpu) },
-    ram: {
-      total: asNumber(payload.ram_total, metrics.ramTotal || meta.mem_total),
-      used: asNumber(payload.ram),
-    },
-    swap: {
-      total: asNumber(payload.swap_total, metrics.swapTotal || meta.swap_total),
-      used: asNumber(payload.swap),
-    },
-    load: {
-      load1: asNumber(payload.load),
-      load5: asNumber(payload.load5),
-      load15: asNumber(payload.load15),
-    },
-    disk: {
-      total: asNumber(payload.disk_total, metrics.diskTotal || meta.disk_total),
-      used: asNumber(payload.disk),
-    },
-    network: {
-      up: asNumber(payload.net_out),
-      down: asNumber(payload.net_in),
-      totalUp: asNumber(payload.net_total_up),
-      totalDown: asNumber(payload.net_total_down),
-    },
-    connections: {
-      tcp: resolveFlatConnectionsTcp(payload),
-      udp: asNumber(payload.connections_udp),
-    },
-    uptime: asNumber(payload.uptime),
-    process: asNumber(payload.process),
-    updated_at: (payload.updated_at ?? payload.time) as string | number | undefined,
-  };
-}
-
-function applyLatestStatus(records: Record<string, unknown>) {
+function applyMonitorNodes(rawNodes: MonitorNode[]) {
+  const nodes = sortNodes(rawNodes);
+  const order = nodes.map((node) => String(node.id));
+  const touchedMeta = new Set<string>();
   const touchedMetrics = new Set<string>();
   const touchedTrafficTrends = new Set<string>();
-  // 安静 tick 不克隆整个索引。
-  let nextMetricsByUuid = state.metricsByUuid;
-  let nextTrafficTrends = state.trafficTrends;
+  const previousUuids = new Set(state.order);
+  const nextUuids = new Set(order);
+  const orderChanged =
+    order.length !== state.order.length ||
+    order.some((uuid, index) => uuid !== state.order[index]);
+  const metaByUuid: Record<string, MonitorNode> = {};
+  const metricsByUuid: Record<string, NodeMetrics> = {};
+  const trafficTrends: Record<string, NodeTrafficTrend> = {};
 
-  for (const uuid of state.order) {
-    const meta = state.metaByUuid[uuid];
-    const prev = state.metricsByUuid[uuid];
-    if (!meta || !prev) continue;
-    const rawRecord = records[uuid];
-    const online = resolveOnline(rawRecord);
-    const realtime = normalizeRealtime(rawRecord, meta, prev);
-    const merged = realtime
-      ? mergeRealtime(prev, realtime, online)
-      : { ...prev, online };
+  for (const node of nodes) {
+    const uuid = String(node.id);
+    const prevMeta = state.metaByUuid[uuid];
+    const metaUnchanged = prevMeta != null && shallowEqualMonitorNode(prevMeta, node);
+    metaByUuid[uuid] = metaUnchanged ? prevMeta : node;
+    if (!metaUnchanged) touchedMeta.add(uuid);
 
-    if (!shallowEqualMetrics(prev, merged)) {
-      if (nextMetricsByUuid === state.metricsByUuid) {
-        nextMetricsByUuid = { ...state.metricsByUuid };
-      }
-      nextMetricsByUuid[uuid] = merged;
-      touchedMetrics.add(uuid);
-    }
+    const prevMetrics = state.metricsByUuid[uuid];
+    const nextMetrics = deriveNodeMetrics(node, prevMetrics);
+    const metricsUnchanged =
+      prevMetrics != null && shallowEqualMetrics(prevMetrics, nextMetrics);
+    metricsByUuid[uuid] = metricsUnchanged ? prevMetrics : nextMetrics;
+    if (!metricsUnchanged) touchedMetrics.add(uuid);
 
     const prevTrend = state.trafficTrends[uuid] ?? EMPTY_TRAFFIC_TREND;
     const nextUp = updateTrafficTrendSeries(
       prevTrend.up,
-      merged.netUp,
-      merged.updatedAt,
-      merged.online,
+      nextMetrics.netUp,
+      nextMetrics.updatedAt,
+      nextMetrics.online,
     );
     const nextDown = updateTrafficTrendSeries(
       prevTrend.down,
-      merged.netDown,
-      merged.updatedAt,
-      merged.online,
+      nextMetrics.netDown,
+      nextMetrics.updatedAt,
+      nextMetrics.online,
     );
-
     if (nextUp.changed || nextDown.changed) {
-      if (nextTrafficTrends === state.trafficTrends) {
-        nextTrafficTrends = { ...state.trafficTrends };
-      }
-      nextTrafficTrends[uuid] = {
+      trafficTrends[uuid] = {
         up: nextUp.series,
         down: nextDown.series,
         snapshot: {
@@ -691,80 +542,8 @@ function applyLatestStatus(records: Record<string, unknown>) {
         },
       };
       touchedTrafficTrends.add(uuid);
-    }
-  }
-
-  return {
-    nextMetricsByUuid,
-    nextTrafficTrends,
-    touchedMetrics: [...touchedMetrics],
-    touchedTrafficTrends: [...touchedTrafficTrends],
-  };
-}
-
-let hydrated = false;
-let nodeInfoError = false;
-let refreshInFlight = false;
-let nodeInfoPromise: Promise<void> | null = null;
-let liveStatusController: AbortController | null = null;
-let nodeInfoController: AbortController | null = null;
-
-function sortNodes(nodes: NodeInfo[]) {
-  return [...nodes].sort((left, right) => left.weight - right.weight);
-}
-
-function syncNodeInfo() {
-  nodeInfoPromise ??= performNodeInfoSync().finally(() => {
-    nodeInfoPromise = null;
-  });
-  return nodeInfoPromise;
-}
-
-async function performNodeInfoSync() {
-  const controller = new AbortController();
-  nodeInfoController = controller;
-  try {
-    const nodes = sortNodes(await getNodes({ signal: controller.signal }));
-    if (controller.signal.aborted) return;
-    applyNodeInfo(nodes);
-  } catch (error) {
-    if (!controller.signal.aborted && !nodeInfoError) {
-      nodeInfoError = true;
-      commit(state, { storeStatus: true });
-    }
-    throw error;
-  } finally {
-    if (nodeInfoController === controller) nodeInfoController = null;
-  }
-}
-
-function applyNodeInfo(nodes: NodeInfo[]) {
-  const order = nodes.map((node) => node.uuid);
-  const touchedMeta = new Set<string>();
-  const touchedMetrics = new Set<string>();
-  const previousUuids = new Set(state.order);
-  const nextUuids = new Set(order);
-  const orderChanged =
-    order.length !== state.order.length ||
-    order.some((uuid, index) => uuid !== state.order[index]);
-  const metaByUuid: Record<string, NodeInfo> = {};
-  const metricsByUuid: Record<string, NodeMetrics> = {};
-
-  for (const info of nodes) {
-    const prev = state.metaByUuid[info.uuid];
-    const isUnchanged = prev != null && shallowEqualNodeInfo(prev, info);
-    const merged = isUnchanged ? prev : { ...info };
-    metaByUuid[info.uuid] = merged;
-    const previousMetrics = state.metricsByUuid[info.uuid];
-    const nextMetrics = previousMetrics
-      ? alignEmptyMetricsTotals(previousMetrics, info)
-      : emptyMetrics(info, null);
-    metricsByUuid[info.uuid] = nextMetrics;
-    if (!isUnchanged) {
-      touchedMeta.add(info.uuid);
-    }
-    if (!previousMetrics || previousMetrics !== nextMetrics) {
-      touchedMetrics.add(info.uuid);
+    } else {
+      trafficTrends[uuid] = prevTrend;
     }
   }
 
@@ -775,22 +554,24 @@ function applyNodeInfo(nodes: NodeInfo[]) {
     }
   }
 
-  const trafficTrends = Object.fromEntries(
-    order.map((uuid) => [uuid, state.trafficTrends[uuid] ?? EMPTY_TRAFFIC_TREND]),
-  );
-
   const nodeListChanged =
     orderChanged ||
     [...touchedMeta].some((uuid) => {
       const prev = state.metaByUuid[uuid];
       const next = metaByUuid[uuid];
-      return Boolean(prev?.hidden) !== Boolean(next?.hidden);
+      return Boolean(prev?.public === false) !== Boolean(next?.public === false);
     });
 
-  const storeStatusChanged = !hydrated || nodeInfoError;
+  const storeStatusChanged = !hydrated || nodeInfoError || state.failureStreak > 0;
   hydrated = true;
   nodeInfoError = false;
-  if (orderChanged || touchedMeta.size > 0 || touchedMetrics.size > 0 || storeStatusChanged) {
+  if (
+    orderChanged ||
+    touchedMeta.size > 0 ||
+    touchedMetrics.size > 0 ||
+    touchedTrafficTrends.size > 0 ||
+    storeStatusChanged
+  ) {
     commit(
       {
         ...state,
@@ -798,69 +579,14 @@ function applyNodeInfo(nodes: NodeInfo[]) {
         metaByUuid,
         metricsByUuid,
         trafficTrends,
+        failureStreak: 0,
       },
       {
         meta: touchedMeta,
         metrics: touchedMetrics,
-        // Traffic trends are updated separately with realtime metrics.
+        trafficTrends: touchedTrafficTrends,
         nodeList: nodeListChanged,
         allNodes: orderChanged || touchedMeta.size > 0,
-        storeStatus: storeStatusChanged,
-      },
-    );
-  }
-}
-
-async function refreshLatestStatus() {
-  if (refreshInFlight || state.order.length === 0 || (typeof document !== "undefined" && document.hidden)) return;
-  if (scrollActive) {
-    refreshDeferredWhileScrolling = true;
-    return;
-  }
-
-  refreshInFlight = true;
-  const controller = new AbortController();
-  liveStatusController = controller;
-  try {
-    const records = await getNodesLatestStatus([...state.order], {
-      timeout: LIVE_STATUS_REQUEST_TIMEOUT_MS,
-      signal: controller.signal,
-    });
-    if (controller.signal.aborted) return;
-    commitLatestStatus(records);
-  } catch {
-    if (controller.signal.aborted) return;
-    commit(
-      {
-        ...state,
-        failureStreak: state.failureStreak + 1,
-      },
-      { storeStatus: true },
-    );
-  } finally {
-    if (liveStatusController === controller) liveStatusController = null;
-    refreshInFlight = false;
-  }
-}
-
-function commitLatestStatus(records: Record<string, unknown>) {
-  const applied = applyLatestStatus(records);
-  const metricsChanged = applied.touchedMetrics.length > 0;
-  const trafficTrendsChanged = applied.touchedTrafficTrends.length > 0;
-  const storeStatusChanged = state.failureStreak > 0;
-
-  if (metricsChanged || trafficTrendsChanged || storeStatusChanged) {
-    commit(
-      {
-        ...state,
-        metricsByUuid: metricsChanged ? applied.nextMetricsByUuid : state.metricsByUuid,
-        trafficTrends:
-          trafficTrendsChanged ? applied.nextTrafficTrends : state.trafficTrends,
-        failureStreak: 0,
-      },
-      {
-        metrics: applied.touchedMetrics,
-        trafficTrends: applied.touchedTrafficTrends,
         storeStatus: storeStatusChanged,
       },
     );
@@ -872,26 +598,53 @@ const BOOTSTRAP_MAX_BACKOFF_TICKS = 15;
 let bootstrapBackoffTicks = 0;
 let bootstrapSkipTicks = 0;
 
-async function bootstrap() {
+function syncNodes() {
+  if (hasFreshLiveSnapshot()) return Promise.resolve();
+  syncPromise ??= performNodesSync().finally(() => {
+    syncPromise = null;
+  });
+  return syncPromise;
+}
+
+async function performNodesSync() {
+  const controller = new AbortController();
+  syncController = controller;
   try {
-    await syncNodeInfo();
-    await refreshLatestStatus();
+    const nodes = await getNodes({ signal: controller.signal });
+    if (controller.signal.aborted) return;
+    applyMonitorNodes(nodes);
     bootstrapBackoffTicks = 0;
     bootstrapSkipTicks = 0;
-  } catch {
+  } catch (error) {
+    if (controller.signal.aborted) return;
     bootstrapBackoffTicks = Math.min(
       bootstrapBackoffTicks > 0 ? bootstrapBackoffTicks * 2 : 1,
       BOOTSTRAP_MAX_BACKOFF_TICKS,
     );
     bootstrapSkipTicks = bootstrapBackoffTicks;
+    if (!hydrated) {
+      if (!nodeInfoError) {
+        nodeInfoError = true;
+        commit({ ...state, failureStreak: state.failureStreak + 1 }, { storeStatus: true });
+      }
+    } else {
+      commit({ ...state, failureStreak: state.failureStreak + 1 }, { storeStatus: true });
+    }
+    throw error;
+  } finally {
+    if (syncController === controller) syncController = null;
   }
+}
+
+async function bootstrap() {
+  if (hasFreshLiveSnapshot()) return;
+  await syncNodes().catch(() => {});
 }
 
 let started = false;
 let retainCount = 0;
 let stopTimer: number | null = null;
-let liveStatusTimer: number | null = null;
-let nodeInfoTimer: number | null = null;
+let fallbackTimer: number | null = null;
 let unsubscribeLiveSnapshots: (() => void) | null = null;
 let pendingLiveSnapshot: MonitorNode[] | null = null;
 let visibilityListenerInstalled = false;
@@ -905,20 +658,18 @@ function requestSnapshotRefresh() {
   const nodes = pendingLiveSnapshot;
   pendingLiveSnapshot = null;
   if (!nodes) {
-    void refreshLatestStatus();
+    if (!hasFreshLiveSnapshot()) void syncNodes().catch(() => {});
     return;
   }
-  // A slow HTTP bootstrap/fallback must not hold up a newer WS snapshot.
-  nodeInfoController?.abort();
-  liveStatusController?.abort();
-  applyNodeInfo(sortNodes(nodes.map(monitorNodeToInfo)));
-  commitLatestStatus(Object.fromEntries(nodes.map(node => [String(node.id), monitorNodeToRealtime(node)])));
+  // WS 推送本身包含完整 MonitorNode（元数据 + 实时指标），直接取消进行中的 HTTP 回退请求。
+  syncController?.abort();
+  applyMonitorNodes(nodes);
 }
 
 function ensureStarted() {
   if (started) return;
   started = true;
-  unsubscribeLiveSnapshots = subscribeLiveSnapshots(nodes => {
+  unsubscribeLiveSnapshots = subscribeLiveSnapshots((nodes) => {
     pendingLiveSnapshot = nodes;
     requestSnapshotRefresh();
   });
@@ -936,39 +687,25 @@ function ensureStarted() {
 
 function startRefreshTimers() {
   if (!started || (typeof document !== "undefined" && document.hidden)) return;
-  // WS snapshots drive live updates; this timer only recovers a stale/broken stream.
-  if (liveStatusTimer == null) {
-    liveStatusTimer = window.setInterval(() => {
+  // 只要 /api/ws 连接正常且快照新鲜，绝不定时发 HTTP /api/nodes；仅在 WS 断开或过期时回退。
+  if (fallbackTimer == null) {
+    fallbackTimer = window.setInterval(() => {
       if (hasFreshLiveSnapshot()) return;
-      if (!hydrated) {
-        if (bootstrapSkipTicks > 0) {
-          bootstrapSkipTicks -= 1;
-          return;
-        }
-        void bootstrap();
+      if (bootstrapSkipTicks > 0) {
+        bootstrapSkipTicks -= 1;
         return;
       }
-      void refreshLatestStatus();
-    }, LIVE_STATUS_REFRESH_INTERVAL_MS);
-  }
-  if (nodeInfoTimer == null) {
-    nodeInfoTimer = window.setInterval(() => {
-      void syncNodeInfo().catch(() => {});
-    }, NODE_INFO_REFRESH_INTERVAL_MS);
+      void syncNodes().catch(() => {});
+    }, FALLBACK_REFRESH_INTERVAL_MS);
   }
 }
 
 function stopRefreshTimers() {
-  if (liveStatusTimer != null) {
-    window.clearInterval(liveStatusTimer);
-    liveStatusTimer = null;
+  if (fallbackTimer != null) {
+    window.clearInterval(fallbackTimer);
+    fallbackTimer = null;
   }
-  if (nodeInfoTimer != null) {
-    window.clearInterval(nodeInfoTimer);
-    nodeInfoTimer = null;
-  }
-  liveStatusController?.abort();
-  nodeInfoController?.abort();
+  syncController?.abort();
   if (scrollIdleTimer != null) {
     window.clearTimeout(scrollIdleTimer);
     scrollIdleTimer = null;
@@ -984,9 +721,11 @@ function handleStoreVisibilityChange() {
     return;
   }
   startRefreshTimers();
-  // Wait for requests aborted on hide before starting the recovery bootstrap.
-  void Promise.resolve(nodeInfoPromise).catch(() => {}).finally(() => {
-    if (started && !document.hidden) void bootstrap();
+  // 返回前台时仅在 WS 未恢复新鲜快照时发起一次回退拉取。
+  void Promise.resolve(syncPromise).catch(() => {}).finally(() => {
+    if (started && !document.hidden && !hasFreshLiveSnapshot()) {
+      void bootstrap();
+    }
   });
 }
 
@@ -1023,10 +762,8 @@ function stopStore() {
     window.clearTimeout(stopTimer);
     stopTimer = null;
   }
-  liveStatusController?.abort();
-  liveStatusController = null;
-  nodeInfoController?.abort();
-  nodeInfoController = null;
+  syncController?.abort();
+  syncController = null;
   stopRefreshTimers();
   if (scrollTrackingStarted) {
     window.removeEventListener("scroll", markScrollActivity);
@@ -1116,7 +853,7 @@ export function getStoreStatusSnapshot(): StoreStatusSnapshot {
   return storeStatusSnapshot;
 }
 
-export function getNodeMetaSnapshot(uuid: string): NodeInfo | undefined {
+export function getNodeMetaSnapshot(uuid: string): MonitorNode | undefined {
   return state.metaByUuid[uuid];
 }
 
@@ -1143,7 +880,7 @@ export function getVisibleNodeUuidsSnapshot(includeHidden = false): string[] {
 
   const next = state.order.filter((uuid) => {
     const node = state.metaByUuid[uuid];
-    return Boolean(node) && (includeHidden || !node.hidden);
+    return Boolean(node) && (includeHidden || node.public !== false);
   });
 
   const previous = includeHidden
@@ -1164,12 +901,12 @@ export function getVisibleNodeUuidsSnapshot(includeHidden = false): string[] {
   return value;
 }
 
-export function getAllNodeMetaSnapshot(): NodeInfo[] {
+export function getAllNodeMetaSnapshot(): MonitorNode[] {
   if (allNodeMetaSnapshotVersion === storeVersion) return allNodeMetaSnapshot;
 
   const next = state.order
     .map((uuid) => state.metaByUuid[uuid])
-    .filter((node): node is NodeInfo => Boolean(node));
+    .filter((node): node is MonitorNode => Boolean(node));
 
   if (
     !(
@@ -1194,14 +931,15 @@ export function getHomeNodeSummariesSnapshot(): HomeNodeSummary[] {
       return {
         uuid,
         group: String(meta.group || "").trim(),
-        region: String(meta.region || "").trim(),
-        hidden: meta.hidden,
-        weight: meta.weight,
+        country: String(meta.country || "").trim(),
+        public: meta.public !== false,
+        sort: meta.sort ?? 0,
         online: metrics?.online ?? null,
         trafficUp: metrics?.trafficUp ?? 0,
         trafficDown: metrics?.trafficDown ?? 0,
-        monthUp: metrics?.monthUp,
-        monthDown: metrics?.monthDown,
+        naturalMonthUp: metrics?.naturalMonthUp,
+        naturalMonthDown: metrics?.naturalMonthDown,
+        naturalMonthStart: metrics?.naturalMonthStart,
         netUp: metrics?.netUp ?? 0,
         netDown: metrics?.netDown ?? 0,
       };
@@ -1216,14 +954,15 @@ export function getHomeNodeSummariesSnapshot(): HomeNodeSummary[] {
         prev &&
         prev.uuid === item.uuid &&
         prev.group === item.group &&
-        prev.region === item.region &&
-        prev.hidden === item.hidden &&
-        prev.weight === item.weight &&
+        prev.country === item.country &&
+        prev.public === item.public &&
+        prev.sort === item.sort &&
         prev.online === item.online &&
         prev.trafficUp === item.trafficUp &&
         prev.trafficDown === item.trafficDown &&
-        prev.monthUp === item.monthUp &&
-        prev.monthDown === item.monthDown &&
+        prev.naturalMonthUp === item.naturalMonthUp &&
+        prev.naturalMonthDown === item.naturalMonthDown &&
+        prev.naturalMonthStart === item.naturalMonthStart &&
         prev.netUp === item.netUp &&
         prev.netDown === item.netDown
       );

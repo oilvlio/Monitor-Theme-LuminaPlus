@@ -1,4 +1,4 @@
-import type { NodeInfo } from "@/types/models";
+import type { MonitorNode } from "@/types/models";
 
 // 隐藏与计费忽略共用大小写无关的节点身份匹配。
 
@@ -40,7 +40,7 @@ const IDENTITY_FIELDS = [
 ] as const;
 
 // 节点的任一身份字段命中集合即视为匹配。
-export function nodeMatchesIdentitySet(node: NodeInfo, identitySet: Set<string>): boolean {
+export function nodeMatchesIdentitySet(node: MonitorNode, identitySet: Set<string>): boolean {
   if (identitySet.size === 0) return false;
   const record = node as unknown as Record<string, unknown>;
   for (const field of IDENTITY_FIELDS) {
@@ -51,12 +51,12 @@ export function nodeMatchesIdentitySet(node: NodeInfo, identitySet: Set<string>)
 }
 
 // 摘要不含名称，因此从完整 meta 收集匹配的 UUID。
-export function collectMatchingNodeUuids(nodes: NodeInfo[], identityList: string[]): Set<string> {
+export function collectMatchingNodeUuids(nodes: MonitorNode[], identityList: string[]): Set<string> {
   const identitySet = buildNodeIdentitySet(identityList);
   const uuids = new Set<string>();
   if (identitySet.size === 0) return uuids;
   for (const node of nodes) {
-    if (nodeMatchesIdentitySet(node, identitySet)) uuids.add(node.uuid);
+    if (nodeMatchesIdentitySet(node, identitySet)) uuids.add(String(node.id));
   }
   return uuids;
 }

@@ -3,14 +3,14 @@ import { useAuth } from "@/hooks/useAuth";
 import { useAllNodeMeta } from "@/hooks/useNode";
 import { useThemeSettings } from "@/hooks/useThemeSettings";
 import { collectMatchingNodeUuids } from "@/utils/nodeIdentity";
-import type { NodeInfo } from "@/types/models";
+import type { MonitorNode } from "@/types/models";
 
-let cachedMeta: NodeInfo[] | null = null;
+let cachedMeta: MonitorNode[] | null = null;
 let cachedHidden: string[] | null = null;
 let cachedResult: Set<string> | null = null;
 
 // 同帧内多个消费者(首页网格/overview 拉取/资产页/流量页)共享一次名称匹配解析。
-function resolveHiddenNodeUuids(allMeta: NodeInfo[], hiddenNodes: string[]): Set<string> {
+function resolveHiddenNodeUuids(allMeta: MonitorNode[], hiddenNodes: string[]): Set<string> {
   if (cachedResult && cachedMeta === allMeta && cachedHidden === hiddenNodes) {
     return cachedResult;
   }
@@ -32,14 +32,14 @@ export function useHiddenNodeUuids(): Set<string> {
  * 全站统一的节点可见性口径:后台 hidden 仅登录管理员可见,主题级隐藏对所有人剔除,
  * auth 未就绪按访客处理(fail-closed)。
  */
-export function useVisibleNodes(): NodeInfo[] {
+export function useVisibleNodes(): MonitorNode[] {
   const allNodes = useAllNodeMeta();
   const { data: me } = useAuth();
   const hiddenUuids = useHiddenNodeUuids();
   return useMemo(
     () =>
       allNodes.filter(
-        (node) => (me?.logged_in === true || !node.hidden) && !hiddenUuids.has(node.uuid),
+        (node) => (me?.logged_in === true || node.public !== false) && !hiddenUuids.has(String(node.id)),
       ),
     [allNodes, hiddenUuids, me?.logged_in],
   );

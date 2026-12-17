@@ -11,14 +11,14 @@ import {
 function node(partial: Partial<HomeNodeSummary> & Pick<HomeNodeSummary, "uuid">): HomeNodeSummary {
   return {
     group: "",
-    hidden: false,
-    region: "",
+    public: true,
+    country: "",
     online: true,
     trafficDown: 0,
     trafficUp: 0,
     netDown: 0,
     netUp: 0,
-    weight: 0,
+    sort: 0,
     ...partial,
   };
 }
@@ -45,18 +45,18 @@ function order(
 describe("sortHomeNodes", () => {
   it("default = weight asc, offline always sinks to the bottom", () => {
     const nodes = [
-      node({ uuid: "off", online: false, weight: 1 }),
-      node({ uuid: "b", weight: 8 }),
-      node({ uuid: "a", weight: 2 }),
+      node({ uuid: "off", online: false, sort: 1 }),
+      node({ uuid: "b", sort: 8 }),
+      node({ uuid: "a", sort: 2 }),
     ];
     expect(order(nodes, "default", "asc")).toEqual(["a", "b", "off"]);
   });
 
   it("offline sinks even when direction is desc", () => {
     const nodes = [
-      node({ uuid: "off", online: false, weight: 5 }),
-      node({ uuid: "a", weight: 2 }),
-      node({ uuid: "b", weight: 8 }),
+      node({ uuid: "off", online: false, sort: 5 }),
+      node({ uuid: "a", sort: 2 }),
+      node({ uuid: "b", sort: 8 }),
     ];
     expect(order(nodes, "default", "desc")).toEqual(["b", "a", "off"]);
   });
@@ -85,10 +85,10 @@ describe("sortHomeNodes", () => {
 
   it("price: priced nodes by monthly desc, then no-price by weight, then offline", () => {
     const nodes = [
-      node({ uuid: "free", weight: 1 }),
-      node({ uuid: "cheap", weight: 5 }),
-      node({ uuid: "pricey", weight: 9 }),
-      node({ uuid: "off", online: false, weight: 0 }),
+      node({ uuid: "free", sort: 1 }),
+      node({ uuid: "cheap", sort: 5 }),
+      node({ uuid: "pricey", sort: 9 }),
+      node({ uuid: "off", online: false, sort: 0 }),
     ];
     const context = ctx({
       priceByUuid: new Map<string, number | null>([
@@ -103,10 +103,10 @@ describe("sortHomeNodes", () => {
 
   it("speed: active set by avg desc, inactive online by weight, offline at bottom", () => {
     const nodes = [
-      node({ uuid: "fast", weight: 9 }),
-      node({ uuid: "med", weight: 1 }),
-      node({ uuid: "idle", weight: 2 }),
-      node({ uuid: "off", online: false, weight: 0 }),
+      node({ uuid: "fast", sort: 9 }),
+      node({ uuid: "med", sort: 1 }),
+      node({ uuid: "idle", sort: 2 }),
+      node({ uuid: "off", online: false, sort: 0 }),
     ];
     const context = ctx({
       speedActive: new Set(["fast", "med"]),

@@ -20,7 +20,7 @@ import {
   type HomeNodeSummary,
   type NodeOnlineSummary,
 } from "@/services/wsStore";
-import type { NodeInfo, NodeMetrics, TrafficTrendSample } from "@/types/models";
+import type { MonitorNode, NodeMetrics, TrafficTrendSample } from "@/types/models";
 
 const noopUnsubscribe = () => undefined;
 
@@ -30,12 +30,12 @@ function useEnsured(enabled = true) {
   }, [enabled]);
 }
 
-export function useNodeMeta(uuid: string): NodeInfo | undefined {
+export function useNodeMeta(uuid: string): MonitorNode | undefined {
   useEnsured();
   return useNodeMetaSnapshot(uuid);
 }
 
-function useNodeMetaSnapshot(uuid: string): NodeInfo | undefined {
+function useNodeMetaSnapshot(uuid: string): MonitorNode | undefined {
   const subscribe = useCallback(
     (callback: () => void) => subscribeToNodeMeta(uuid, callback),
     [uuid],
@@ -95,7 +95,7 @@ export function useVisibleNodeUuids(includeHidden = false): string[] {
   );
 }
 
-export function useAllNodeMeta(): NodeInfo[] {
+export function useAllNodeMeta(): MonitorNode[] {
   useEnsured();
   return useSyncExternalStore(
     subscribeAllNodes,

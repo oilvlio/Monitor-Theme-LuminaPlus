@@ -44,10 +44,10 @@ import { MultiPingStatus } from "./MultiPingStatus";
 import { SimulatedPingBadge } from "./SimulatedPingBadge";
 import { formatHealthBucketTooltip } from "./pingBucketText";
 import { clsx } from "clsx";
-import type { NodeInfo, NodeMetrics, PingOverviewBucket, PingOverviewItem, TrafficTrendSample } from "@/types/models";
+import type { MonitorNodeBase, NodeMetrics, PingOverviewBucket, PingOverviewItem, TrafficTrendSample } from "@/types/models";
 import type { ByteRateDisplay } from "@/utils/format";
 
-type NodeCardNode = NodeInfo & NodeMetrics;
+type NodeCardNode = MonitorNodeBase & NodeMetrics;
 type DisplayStat = { value: string; unit: string };
 type DisplayTag = { label: string; color: string };
 
@@ -204,9 +204,9 @@ function NodeCardHeader({
     <header className="server-card-header">
       <div className="server-card-title-block">
         <div className="server-card-title-row">
-          <Flag region={node.region} size={15} />
+          <Flag region={node.country} size={15} />
           <Link
-            to={`/instance/${encodeURIComponent(node.uuid)}`}
+            to={`/instance/${encodeURIComponent(String(node.id))}`}
             className="server-card-title-link"
             title={node.name}
           >
@@ -226,7 +226,7 @@ function NodeCardHeader({
       </div>
       <div className="server-card-actions">
         <Link
-          to={`/instance/${encodeURIComponent(node.uuid)}`}
+          to={`/instance/${encodeURIComponent(String(node.id))}`}
           className="server-card-detail-link"
           title={detailLabels.title}
           aria-label={detailLabels.ariaLabel}

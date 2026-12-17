@@ -3,7 +3,9 @@ import type {
   LoadRecord,
   LoadRecordsResponse,
   Me,
-  NodeInfo,
+  MonitorMeResponse,
+  MonitorMetrics,
+  MonitorNode,
   PingOverviewItem,
   PingRecord,
   PingRecordsResponse,
@@ -11,6 +13,8 @@ import type {
   PingTaskStats,
   PublicConfig,
 } from "@/types/models";
+
+export type { MonitorMeResponse, MonitorMetrics, MonitorNode };
 import { fetchWithTimeout } from "@/utils/abort";
 
 const DEFAULT_API_TIMEOUT_MS = 12_000;
@@ -24,78 +28,6 @@ interface ApiCallOptions {
 
 interface LoadRecordsOptions extends ApiCallOptions {
   skipMetricQuery?: boolean;
-}
-
-export interface MonitorMeResponse {
-  authed?: boolean;
-  github?: boolean;
-  history_days?: number;
-  site_name?: string;
-  public_page?: boolean;
-}
-
-interface MonitorMetrics {
-  uptime?: number;
-  cpu?: number;
-  load?: number[];
-  mem_total?: number;
-  mem_used?: number;
-  swap_total?: number;
-  swap_used?: number;
-  disk_total?: number;
-  disk_used?: number;
-  net_rx?: number;
-  net_tx?: number;
-  month_rx?: number;
-  month_tx?: number;
-  tcp?: number;
-  udp?: number;
-  procs?: number;
-}
-
-export interface MonitorNode {
-  id: number;
-  name?: string;
-  group?: string;
-  sort?: number;
-  public?: boolean;
-  online?: boolean;
-  country?: string;
-  last_seen?: number;
-  metrics?: MonitorMetrics | null;
-  os?: string;
-  kernel?: string;
-  arch?: string;
-  virt?: string;
-  cpu_name?: string;
-  cpu_cores?: number;
-  mem_total?: number;
-  swap_total?: number;
-  disk_total?: number;
-  price?: number;
-  currency?: string;
-  billing_cycle?: string;
-  expires_at?: string | null;
-  traffic_limit?: number;
-  traffic_mode?: string;
-  traffic_reset_day?: number;
-  total_rx?: number;
-  total_tx?: number;
-  month_rx?: number;
-  month_tx?: number;
-  natural_month_rx?: number;
-  natural_month_tx?: number;
-  natural_month_start?: string;
-  day_rx?: number;
-  day_tx?: number;
-  hostname?: string;
-  ip?: string;
-  ipv4?: string;
-  ipv6?: string;
-  /** 私有备注:只在站长登录后下发,主题不展示。 */
-  remark?: string;
-  /** 站长写给访客的公开备注(hub 1.3.2+)。 */
-  public_remark?: string;
 }
 
 interface MonitorMetricPoint {
@@ -372,93 +304,6 @@ function describeThemeSettingsReadError(error: unknown) {
   return "主题配置接口暂时无法读取";
 }
 
-export function monitorNodeToInfo(node: MonitorNode): NodeInfo {
-  return {
-    uuid: String(node.id),
-    name: string(node.name),
-    group: string(node.group),
-    region: string(node.country).toUpperCase(),
-    hidden: node.public === false,
-    cpu_name: string(node.cpu_name),
-    cpu_cores: number(node.cpu_cores),
-    arch: string(node.arch),
-    virtualization: string(node.virt),
-    os: string(node.os),
-    kernel_version: string(node.kernel),
-    gpu_name: "",
-    mem_total: number(node.mem_total),
-    swap_total: number(node.swap_total),
-    disk_total: number(node.disk_total),
-    weight: number(node.sort),
-    price: number(node.price),
-    billing_cycle: string(node.billing_cycle),
-    auto_renewal: false,
-    currency: string(node.currency),
-    expired_at: string(node.expires_at),
-    tags: "",
-    public_remark: string(node.public_remark),
-    traffic_limit: number(node.traffic_limit),
-    traffic_limit_type: string(node.traffic_mode) || "sum",
-    traffic_reset_day: number(node.traffic_reset_day),
-    ipv4: string(node.ipv4),
-    ipv6: string(node.ipv6),
-    created_at: "",
-    updated_at: node.last_seen ? new Date(node.last_seen * 1_000).toISOString() : "",
-  };
-}
-
-export function monitorNodeToRealtime(node: MonitorNode): Record<string, unknown> {
-  const metrics = node.metrics;
-  const monthUp = number(node.month_tx, number(metrics?.month_tx));
-  const monthDown = number(node.month_rx, number(metrics?.month_rx));
-  const naturalMonthUp =
-    typeof node.natural_month_tx === "number" && Number.isFinite(node.natural_month_tx)
-      ? node.natural_month_tx
-      : undefined;
-  const naturalMonthDown =
-    typeof node.natural_month_rx === "number" && Number.isFinite(node.natural_month_rx)
-      ? node.natural_month_rx
-      : undefined;
-  if (!node.online || !metrics) {
-    return {
-      online: false,
-      network: {
-        up: 0,
-        down: 0,
-        totalUp: monthUp,
-        totalDown: monthDown,
-        monthUp: naturalMonthUp,
-        monthDown: naturalMonthDown,
-      },
-      ram: { total: number(node.mem_total), used: 0 },
-      swap: { total: number(node.swap_total), used: 0 },
-      disk: { total: number(node.disk_total), used: 0 },
-      updated_at: number(node.last_seen),
-    };
-  }
-  const load = Array.isArray(metrics.load) ? metrics.load : [];
-  return {
-    online: true,
-    cpu: { usage: number(metrics.cpu) },
-    ram: { total: number(metrics.mem_total, number(node.mem_total)), used: number(metrics.mem_used) },
-    swap: { total: number(metrics.swap_total, number(node.swap_total)), used: number(metrics.swap_used) },
-    load: { load1: number(load[0]), load5: number(load[1]), load15: number(load[2]) },
-    disk: { total: number(metrics.disk_total, number(node.disk_total)), used: number(metrics.disk_used) },
-    network: {
-      up: number(metrics.net_tx),
-      down: number(metrics.net_rx),
-      totalUp: monthUp,
-      totalDown: monthDown,
-      monthUp: naturalMonthUp,
-      monthDown: naturalMonthDown,
-    },
-    connections: { tcp: number(metrics.tcp), udp: number(metrics.udp) },
-    uptime: number(metrics.uptime),
-    process: number(metrics.procs),
-    updated_at: Date.now(),
-  };
-}
-
 function parseNodeId(uuid: string) {
   const id = Number(uuid);
   if (!Number.isInteger(id) || id <= 0) throw new Error(`Invalid monitor node id: ${uuid}`);
@@ -620,12 +465,9 @@ export async function getMonitorMe(options?: ApiCallOptions): Promise<MonitorMeR
   return requestJson<MonitorMeResponse>("/api/me", options);
 }
 
-export function monitorMeToAuth(me: MonitorMeResponse): Me {
-  return { logged_in: me.authed === true, username: "", uuid: "" };
-}
-
 export async function getMe(options?: ApiCallOptions): Promise<Me> {
-  return monitorMeToAuth(await getMonitorMe(options));
+  const me = await getMonitorMe(options);
+  return { logged_in: me.authed === true, username: "", uuid: "" };
 }
 
 export async function getPublicFromMe(
@@ -669,32 +511,18 @@ export async function getPublic(options?: ApiCallOptions): Promise<PublicConfig>
   return getPublicFromMe(await getMonitorMe(options), options);
 }
 
-export async function getNodes(options?: ApiCallOptions): Promise<NodeInfo[]> {
-  const nodes = await loadMonitorNodes(options, false);
-  return nodes.map(monitorNodeToInfo);
-}
-
-export async function getNodesLatestStatus(
-  uuids?: string[],
-  options?: ApiCallOptions,
-): Promise<Record<string, unknown>> {
-  const nodes = await loadMonitorNodes(options, true);
-  const selected = uuids?.length ? new Set(uuids) : null;
-  return Object.fromEntries(
-    nodes
-      .filter((node) => !selected || selected.has(String(node.id)))
-      .map((node) => [String(node.id), monitorNodeToRealtime(node)]),
-  );
+export async function getNodes(options?: ApiCallOptions): Promise<MonitorNode[]> {
+  return loadMonitorNodes(options, false);
 }
 
 export async function getAdminClients(options?: ApiCallOptions): Promise<AdminClient[]> {
   const nodes = await getNodes(options);
   return nodes.map((node) => ({
-    uuid: node.uuid,
+    uuid: String(node.id),
     name: node.name,
     group: node.group,
-    region: node.region,
-    weight: node.weight,
+    region: node.country,
+    weight: node.sort,
   }));
 }
 

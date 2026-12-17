@@ -1,6 +1,6 @@
 import type { HomeNodeSummary } from "@/services/wsStore";
 
-// 首页临时排序；默认使用后端 weight，离线节点始终沉底。
+// 首页临时排序；默认使用后端 sort，离线节点始终沉底。
 
 export type HomeSortField = "default" | "name" | "speed" | "traffic" | "price";
 export type HomeSortDirection = "asc" | "desc";
@@ -55,7 +55,7 @@ export interface HomeSortContext {
   speedActive: Set<string>;
 }
 
-// 0=参与排序，1=无有效排序值，2=离线；后两段按 weight 排列。
+// 0=参与排序，1=无有效排序值，2=离线；后两段按 sort 排列。
 function segmentOf(node: HomeNodeSummary, field: HomeSortField, ctx: HomeSortContext): 0 | 1 | 2 {
   if (node.online === false) return 2;
   if (field === "speed") return ctx.speedActive.has(node.uuid) ? 0 : 1;
@@ -79,7 +79,7 @@ function primaryValue(
       return ctx.priceByUuid.get(node.uuid) ?? 0;
     case "default":
     default:
-      return node.weight;
+      return node.sort;
   }
 }
 
@@ -97,7 +97,7 @@ export function sortHomeNodes(
       node,
       segment: segmentOf(node, field, ctx),
       primary: primaryValue(node, field, ctx),
-      weight: node.weight,
+      weight: node.sort,
       uuid: node.uuid,
     }))
     .sort((a, b) => {

@@ -28,12 +28,12 @@ import {
 } from "./nodeCardShared";
 import { formatHealthBucketTooltip } from "./pingBucketText";
 import { formatBytes, type ByteRateDisplay } from "@/utils/format";
-import type { NodeInfo, NodeMetrics, PingOverviewItem, PingOverviewBucket } from "@/types/models";
+import type { MonitorNodeBase, NodeMetrics, PingOverviewItem, PingOverviewBucket } from "@/types/models";
 
 // 迷你卡固定为巡检布局，不跟随紧凑卡的可选指标开关；数据仍走共享模型。
 const HEALTH_BAR_COUNT = 24;
 
-type MiniNode = NodeInfo & NodeMetrics;
+type MiniNode = MonitorNodeBase & NodeMetrics;
 type MiniTag = { label: string; color: string };
 
 function MiniHeader({
@@ -44,10 +44,10 @@ function MiniHeader({
   osName: string;
 }) {
   const detailLabels = nodeDetailLinkLabels(node.name, osName);
-  const detailHref = `/instance/${encodeURIComponent(node.uuid)}`;
+  const detailHref = `/instance/${encodeURIComponent(String(node.id))}`;
   return (
     <header className="mini-node-header">
-      <Flag region={node.region} size={14} />
+      <Flag region={node.country} size={14} />
       <Link to={detailHref} className="mini-node-title" title={node.name}>
         {node.name}
       </Link>

@@ -62,7 +62,7 @@ describe("home responsive layout contracts", () => {
       /from\s+["']\.\/(?:MetricBar|LatencyBars|QualityBars|CanvasStrip)["']/,
     );
     expect(miniSource).not.toContain("<canvas");
-    expect(miniSource).toContain("encodeURIComponent(node.uuid)");
+    expect(miniSource).toContain("encodeURIComponent(String(node.id))");
   });
 
   it("does not render zero-value overview cards before the node store is hydrated", () => {

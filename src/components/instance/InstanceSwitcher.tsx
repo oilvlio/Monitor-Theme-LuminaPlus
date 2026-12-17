@@ -39,12 +39,12 @@ export function InstanceSwitcher({ currentUuid }: { currentUuid: string }) {
     () =>
       allMeta
         .filter(
-          (node) => !hiddenUuids.has(node.uuid) && (me?.logged_in === true || !node.hidden),
+          (node) => !hiddenUuids.has(String(node.id)) && (me?.logged_in === true || node.public !== false),
         )
         .map((node) => ({
-          uuid: node.uuid,
-          name: node.name?.trim() || node.uuid,
-          online: onlineByUuid.get(node.uuid) ?? null,
+          uuid: String(node.id),
+          name: node.name?.trim() || String(node.id),
+          online: onlineByUuid.get(String(node.id)) ?? null,
         })),
     [allMeta, hiddenUuids, me?.logged_in, onlineByUuid],
   );

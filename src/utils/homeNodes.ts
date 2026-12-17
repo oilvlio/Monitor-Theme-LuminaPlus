@@ -38,7 +38,7 @@ function regionRank(code: string): number {
 export function getHomeRegionOptions(nodes: HomeNodeSummary[]): HomeRegionOption[] {
   const counts = new Map<string, number>();
   for (const node of nodes) {
-    const code = getDisplayRegionCode(node.region);
+    const code = getDisplayRegionCode(node.country);
     counts.set(code, (counts.get(code) ?? 0) + 1);
   }
   return Array.from(counts, ([code, count]) => ({ code, count })).sort(

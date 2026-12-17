@@ -1,4 +1,4 @@
-import type { NodeInfo } from "@/types/models";
+import type { MonitorNode } from "@/types/models";
 import { normalizeBillingCycle } from "@/utils/billing";
 import { fetchWithTimeout } from "@/utils/abort";
 import { resolveExpireTimestamp } from "@/utils/format";
@@ -101,7 +101,7 @@ interface ExchangeRateData {
   time: number;
 }
 
-type CostNode = NodeInfo & Record<string, unknown>;
+type CostNode = MonitorNode & Record<string, unknown>;
 
 // 与「隐藏节点」共用同一套名称/UUID 解析(见 utils/nodeIdentity)。
 export const normalizeCostIgnoredNodes = normalizeNodeIdentityList;
@@ -430,7 +430,7 @@ function convertToCny(
 }
 
 export function calculateCostSummary(
-  nodes: NodeInfo[],
+  nodes: MonitorNode[],
   ignoredNodes: string[],
   rates: Record<string, number>,
   premiums: Record<string, CostPremiumEntry> = {},
@@ -445,27 +445,28 @@ export function calculateCostSummary(
   const details: CostSummaryDetail[] = [];
   const ignored = buildNodeIdentitySet(ignoredNodes);
   for (const node of nodes as CostNode[]) {
-    const name = node.name || node.display_name || node.remark || node.uuid;
+    const nodeId = String(node.id);
+    const name = node.name || node.display_name || node.remark || nodeId;
     const cycleDays = billingCycleDays(node.billing_cycle);
     // 溢价以人民币直接记录、不依赖价格与汇率,免费/汇率缺失节点照样计入 premiumTotalCny,
     // 不能因价格校验不过就静默丢掉;它不参与 remaining/monthly/totalCny。
-    const entry = premiums[node.uuid];
+    const entry = premiums[nodeId];
     const premium = entry?.amount ?? 0;
     const amortMonths =
-      premium !== 0 ? premiumAmortMonths(entry?.acquiredAt, node.expired_at, now) : null;
+      premium !== 0 ? premiumAmortMonths(entry?.acquiredAt, node.expires_at, now) : null;
     const premiumMonthly = amortMonths != null ? premium / amortMonths : 0;
     const premiumRemaining = premiumRemainingValue(
       premium,
       entry?.acquiredAt,
-      node.expired_at,
+      node.expires_at,
       now,
     );
     const baseDetail = {
-      uuid: node.uuid,
+      uuid: nodeId,
       name: String(name || "未命名服务器"),
-      region: String(node.region || ""),
-      expiredAt: String(node.expired_at || ""),
-      weight: Number(node.weight) || 0,
+      region: String(node.country || ""),
+      expiredAt: String(node.expires_at || ""),
+      weight: Number(node.sort) || 0,
       priceCny: 0,
       monthlyCny: 0,
       remainingCny: 0,
@@ -518,7 +519,7 @@ export function calculateCostSummary(
 
     const months = cycleMonths(cycleDays);
     const monthly = months > 0 ? converted / months : 0;
-    const remaining = remainingCycleValue(converted, cycleDays, node.expired_at, now);
+    const remaining = remainingCycleValue(converted, cycleDays, node.expires_at, now);
 
     // `totalCny` 是年化支出(月度 ×12),这样不同账单周期的节点能在同一口径上相加;永久/一次性节点
     // (monthly === 0)对这个周期性总额不贡献。
@@ -559,7 +560,7 @@ export function calculateCostSummary(
  * 返回值只用于首次计算或主动修改收购日期时固化溢价，不会随之后的汇率/续费变化自动更新。
  */
 export function calculateCostPremiumBasisAt(
-  nodes: NodeInfo[],
+  nodes: MonitorNode[],
   ignoredNodes: string[],
   rates: Record<string, number>,
   uuid: string,
@@ -569,7 +570,7 @@ export function calculateCostPremiumBasisAt(
   const atMs = acquiredAt ? parseAcquiredTimestamp(acquiredAt) : now;
   if (atMs == null || atMs > now) return null;
 
-  const node = nodes.find((item) => item.uuid === uuid);
+  const node = nodes.find((item) => String(item.id) === uuid);
   if (!node) return null;
   const detail = calculateCostSummary(
     [node],

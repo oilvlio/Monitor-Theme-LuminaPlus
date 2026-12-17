@@ -39,7 +39,7 @@ import { IpStackBadges } from "./IpStackBadges";
 import { TrafficQuotaLabel } from "./TrafficQuotaLabel";
 import type { TrafficResetDisplay } from "@/utils/trafficReset";
 import type {
-  NodeInfo,
+  MonitorNodeBase,
   NodeMetrics,
   PingOverviewBucket,
   PingOverviewItem,
@@ -50,7 +50,7 @@ import type { TrafficDisplay } from "@/utils/traffic";
 
 const TRAFFIC_DOT_COUNT = 16;
 const HEALTH_BAR_COUNT = 18;
-type CompactNode = NodeInfo & NodeMetrics;
+type CompactNode = MonitorNodeBase & NodeMetrics;
 type CompactTag = { label: string; color: string };
 type CompactExpire = { value: string; unit: string };
 
@@ -328,9 +328,9 @@ function CompactNodeHeader({
     <header className="compact-node-header">
       <div className="compact-node-title-wrap">
         <div className="compact-node-title-row">
-          <Flag region={node.region} size={15} />
+          <Flag region={node.country} size={15} />
           <Link
-            to={`/instance/${encodeURIComponent(node.uuid)}`}
+            to={`/instance/${encodeURIComponent(String(node.id))}`}
             className="compact-node-title"
             title={node.name}
           >
@@ -340,7 +340,7 @@ function CompactNodeHeader({
       </div>
       <div className="compact-node-actions">
         <Link
-          to={`/instance/${encodeURIComponent(node.uuid)}`}
+          to={`/instance/${encodeURIComponent(String(node.id))}`}
           className="compact-node-detail-link"
           title={detailLabels.title}
           aria-label={detailLabels.ariaLabel}

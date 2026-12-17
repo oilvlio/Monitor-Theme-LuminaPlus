@@ -9,14 +9,14 @@ import {
 function node(partial: Partial<HomeNodeSummary> & Pick<HomeNodeSummary, "uuid">): HomeNodeSummary {
   return {
     group: "",
-    hidden: false,
-    region: "",
+    public: true,
+    country: "",
     online: true,
     trafficDown: 0,
     trafficUp: 0,
     netDown: 0,
     netUp: 0,
-    weight: 0,
+    sort: 0,
     ...partial,
   };
 }

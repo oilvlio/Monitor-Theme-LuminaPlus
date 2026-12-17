@@ -25,7 +25,6 @@ import {
   formatExpireDays,
   formatUptimeDays,
   joinDisplayParts,
-  parseTags,
 } from "@/utils/format";
 import {
   latencyHeatColor,
@@ -176,7 +175,7 @@ export function useNodeCardModel(
 
   const metaModel = useMemo(() => {
     if (!meta) return null;
-    const tags = parseTags(meta.tags);
+    const tags: Array<{ label: string; color: string }> = [];
     const group = showCardGroup ? meta.group : undefined;
     const subtitleParts = [group, meta.public_remark]
       .map((part) => part?.trim())
@@ -196,9 +195,9 @@ export function useNodeCardModel(
       footerTags: fallbackFooterTags,
       compactFooterTags,
       subtitle: joinDisplayParts(subtitleParts),
-      expire: formatExpireDays(meta.expired_at, now),
-      expireColor: getExpireTextColor(meta.expired_at, now),
-      trafficReset: getTrafficResetDisplay(meta.expired_at, now, meta.traffic_reset_day),
+      expire: formatExpireDays(meta.expires_at, now),
+      expireColor: getExpireTextColor(meta.expires_at, now),
+      trafficReset: getTrafficResetDisplay(meta.expires_at, now, meta.traffic_reset_day),
       renewalPrice: formatRenewalPrice(meta),
       osName: resolveOsInfo(meta.os).name,
       loadBaseline: meta.cpu_cores > 0 ? meta.cpu_cores : 4,
@@ -240,10 +239,10 @@ export function useNodeCardModel(
 
     const { loadBaseline } = metaModel;
 
-    // 流量配额：按节点的 traffic_limit_type（与后端一致）把累计上/下行算成"已用"，
+    // 流量配额：按节点的 traffic_mode（与后端一致）把账期上/下行算成"已用"，
     // 在这里一次性算出剩余和使用占比，让两种卡片布局共用这套计算。
     const trafficUsage = resolveTrafficUsage(
-      meta.traffic_limit_type,
+      meta.traffic_mode,
       metrics.trafficUp,
       metrics.trafficDown,
       meta.traffic_limit,
@@ -260,7 +259,7 @@ export function useNodeCardModel(
       color: trafficColor,
       remainingLabel: trafficUsage.unlimited ? "∞" : formatBytes(trafficUsage.remaining),
       detail: `${trafficUsedLabel} / ${trafficLimitLabel}`,
-      typeLabel: trafficTypeLabel(meta.traffic_limit_type),
+      typeLabel: trafficTypeLabel(meta.traffic_mode),
     };
 
     return {

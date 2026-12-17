@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getLoadRecords, monitorNodeToInfo, monitorNodeToRealtime, normalizePingHistory } from "@/services/api";
+import { getLoadRecords, normalizePingHistory } from "@/services/api";
+import { deriveNodeMetrics } from "@/services/wsStore";
+import { MonitorNodeSchema } from "@/types/models";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -107,9 +109,9 @@ describe("monitor resource history adapter", () => {
 
 describe("monitor 1.3–1.5 public fields", () => {
   it("reads the public remark, never the private one", () => {
-    const info = monitorNodeToInfo({ id: 3, remark: "私有", public_remark: "CN2 GIA" });
+    const info = MonitorNodeSchema.parse({ id: 3, remark: "私有", public_remark: "CN2 GIA" });
     expect(info.public_remark).toBe("CN2 GIA");
-    expect(monitorNodeToInfo({ id: 3, remark: "私有" }).public_remark).toBe("");
+    expect(MonitorNodeSchema.parse({ id: 3, remark: "私有" }).public_remark).toBe("");
   });
 
   it("orders probes the way the panel lists them", () => {
@@ -143,39 +145,42 @@ describe("monitor 1.3–1.5 public fields", () => {
   });
 
   it("maps natural_month_rx/tx including 0 and leaves undefined when omitted", () => {
-    const onlineZero = monitorNodeToRealtime({
+    const onlineZero = deriveNodeMetrics(MonitorNodeSchema.parse({
       id: 1,
       online: true,
       month_rx: 900,
       month_tx: 450,
       natural_month_rx: 0,
       natural_month_tx: 0,
+      natural_month_start: "2026-12-01",
       metrics: { cpu: 10, mem_used: 100, disk_used: 200, net_rx: 5, net_tx: 6 },
-    }) as { network: { totalUp: number; totalDown: number; monthUp?: number; monthDown?: number } };
-    expect(onlineZero.network.totalUp).toBe(450);
-    expect(onlineZero.network.totalDown).toBe(900);
-    expect(onlineZero.network.monthUp).toBe(0);
-    expect(onlineZero.network.monthDown).toBe(0);
+    }));
+    expect(onlineZero.trafficUp).toBe(450);
+    expect(onlineZero.trafficDown).toBe(900);
+    expect(onlineZero.naturalMonthUp).toBe(0);
+    expect(onlineZero.naturalMonthDown).toBe(0);
+    expect(onlineZero.naturalMonthStart).toBe("2026-12-01");
 
-    const offlineZero = monitorNodeToRealtime({
+    const offlineZero = deriveNodeMetrics(MonitorNodeSchema.parse({
       id: 2,
       online: false,
       month_rx: 300,
       month_tx: 150,
       natural_month_rx: 0,
       natural_month_tx: 0,
-    }) as { network: { totalUp: number; totalDown: number; monthUp?: number; monthDown?: number } };
-    expect(offlineZero.network.monthUp).toBe(0);
-    expect(offlineZero.network.monthDown).toBe(0);
+    }));
+    expect(offlineZero.naturalMonthUp).toBe(0);
+    expect(offlineZero.naturalMonthDown).toBe(0);
 
-    const missing = monitorNodeToRealtime({
+    const missing = deriveNodeMetrics(MonitorNodeSchema.parse({
       id: 3,
       online: true,
       month_rx: 300,
       month_tx: 150,
       metrics: { cpu: 10 },
-    }) as { network: { monthUp?: number; monthDown?: number } };
-    expect(missing.network.monthUp).toBeUndefined();
-    expect(missing.network.monthDown).toBeUndefined();
+    }));
+    expect(missing.naturalMonthUp).toBeUndefined();
+    expect(missing.naturalMonthDown).toBeUndefined();
+    expect(missing.naturalMonthStart).toBeUndefined();
   });
 });

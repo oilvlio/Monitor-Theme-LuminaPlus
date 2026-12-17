@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { NodeInfo, NodeMetrics } from "@/types/models";
+import type { MonitorNode } from "@/types/models";
 import {
-  normalizeRealtime,
-  resolveFlatConnectionsTcp,
+  deriveNodeMetrics,
   resolveNaturalMonthTotal,
   resolveTrafficTotal,
 } from "@/services/wsStore";
 
-// 像 resolveTrafficTotals 每个 tick 那样,把一串原始累计读数喂给 resolver:把上一个显示值
-//(store 存在 node metrics 上)往后传。
 function drive(readings: number[]): number[] {
   let previous = 0;
   return readings.map((raw) => {
@@ -23,9 +20,6 @@ describe("resolveTrafficTotal", () => {
   });
 
   it("holds the previous value when a tick reports zero (missing/partial sample)", () => {
-    // 读到 0 是 offline/heartbeat 帧或漏了 net_total_up/down 的 payload,不是真实流量。
-    // 保持上一个值能避免闪烁到 0,也(这正是我们要防的回归)避免真实读数回来时重复抬高总量:
-    // 概览以前每次 offline 抖动都会大致翻倍。
     expect(drive([50, 0, 51])).toEqual([50, 50, 51]);
   });
 
@@ -34,33 +28,15 @@ describe("resolveTrafficTotal", () => {
   });
 
   it("follows a genuine counter reset down (reboot / billing-cycle rollover)", () => {
-    // 后端计数器合理下降;我们如实透传,让概览和流量限额条跟随后端而不是停在虚高值。
     expect(drive([50, 5, 6])).toEqual([50, 5, 6]);
   });
 
   it("ignores a zero gap but still follows a later real reset", () => {
-    // 50 → offline(0,保持)→ 重置后带一个小的真实计数回来。
     expect(drive([50, 0, 2, 3])).toEqual([50, 50, 2, 3]);
   });
 
   it("does not surface a value until a real reading arrives", () => {
     expect(drive([0, 0, 10])).toEqual([0, 0, 10]);
-  });
-});
-
-describe("resolveFlatConnectionsTcp", () => {
-  it("derives TCP as connections − udp (latest-status sends TCP+UDP combined)", () => {
-    expect(resolveFlatConnectionsTcp({ connections: 12, connections_udp: 5 })).toBe(7);
-  });
-
-  it("prefers an explicit connections_tcp when present", () => {
-    expect(
-      resolveFlatConnectionsTcp({ connections: 12, connections_udp: 5, connections_tcp: 9 }),
-    ).toBe(9);
-  });
-
-  it("clamps to 0 when udp exceeds the combined count", () => {
-    expect(resolveFlatConnectionsTcp({ connections: 3, connections_udp: 5 })).toBe(0);
   });
 });
 
@@ -80,44 +56,101 @@ describe("resolveNaturalMonthTotal", () => {
   });
 });
 
-describe("normalizeRealtime natural month", () => {
-  const meta = { mem_total: 0, swap_total: 0, disk_total: 0 } as NodeInfo;
-  const metrics = { ramTotal: 0, swapTotal: 0, diskTotal: 0 } as NodeMetrics;
+describe("deriveNodeMetrics (native Monitor contract)", () => {
+  const baseNode: MonitorNode = {
+    id: 7,
+    name: "Tokyo",
+    group: "Asia",
+    sort: 10,
+    public: true,
+    online: true,
+    country: "JP",
+    last_seen: 1_760_000_000,
+    os: "debian",
+    kernel: "6.8.0",
+    arch: "x86_64",
+    virt: "KVM",
+    cpu_name: "EPYC",
+    cpu_cores: 4,
+    mem_total: 8_000,
+    swap_total: 2_000,
+    disk_total: 16_000,
+    price: 12,
+    currency: "USD",
+    billing_cycle: "monthly",
+    expires_at: "2027-01-01",
+    traffic_limit: 10_000,
+    traffic_mode: "sum",
+    traffic_reset_day: 22,
+    month_rx: 400,
+    month_tx: 600,
+    public_remark: "",
+    metrics: {
+      uptime: 99,
+      cpu: 37.5,
+      load: [1, 0.8, 0.6],
+      mem_total: 8_000,
+      mem_used: 3_000,
+      swap_total: 2_000,
+      swap_used: 100,
+      disk_total: 16_000,
+      disk_used: 4_000,
+      net_rx: 222,
+      net_tx: 111,
+      month_rx: 400,
+      month_tx: 600,
+      tcp: 12,
+      udp: 4,
+      procs: 88,
+    },
+  };
 
-  it("keeps monthUp/monthDown from the monitor node shape", () => {
-    const realtime = normalizeRealtime(
-      {
-        online: true,
-        cpu: { usage: 1 },
-        network: { up: 1, down: 2, totalUp: 30, totalDown: 40, monthUp: 12, monthDown: 23 },
-      },
-      meta,
-      metrics,
-    );
-    expect(realtime?.network.monthUp).toBe(12);
-    expect(realtime?.network.monthDown).toBe(23);
+  it("maps billing-cycle traffic and cf-vps-monitor natural month extensions separately", () => {
+    const derived = deriveNodeMetrics({
+      ...baseNode,
+      natural_month_rx: 120,
+      natural_month_tx: 230,
+      natural_month_start: "2026-12-01",
+    });
+    expect(derived.trafficUp).toBe(600);
+    expect(derived.trafficDown).toBe(400);
+    expect(derived.naturalMonthUp).toBe(230);
+    expect(derived.naturalMonthDown).toBe(120);
+    expect(derived.naturalMonthStart).toBe("2026-12-01");
   });
 
-  it("keeps a real zero reading instead of treating it as missing", () => {
-    const realtime = normalizeRealtime(
-      {
-        online: true,
-        network: { up: 0, down: 0, totalUp: 30, totalDown: 40, monthUp: 0, monthDown: 0 },
-      },
-      meta,
-      metrics,
-    );
-    expect(realtime?.network.monthUp).toBe(0);
-    expect(realtime?.network.monthDown).toBe(0);
+  it("keeps a real zero natural month reading instead of treating it as missing", () => {
+    const derived = deriveNodeMetrics({
+      ...baseNode,
+      natural_month_rx: 0,
+      natural_month_tx: 0,
+      natural_month_start: "2026-12-01",
+    });
+    expect(derived.naturalMonthUp).toBe(0);
+    expect(derived.naturalMonthDown).toBe(0);
   });
 
-  it("leaves the fields undefined when the payload omits them", () => {
-    const realtime = normalizeRealtime(
-      { online: true, network: { up: 0, down: 0, totalUp: 30, totalDown: 40 } },
-      meta,
-      metrics,
-    );
-    expect(realtime?.network.monthUp).toBeUndefined();
-    expect(realtime?.network.monthDown).toBeUndefined();
+  it("leaves natural month fields undefined when upstream monitor omits them", () => {
+    const derived = deriveNodeMetrics(baseNode);
+    expect(derived.naturalMonthUp).toBeUndefined();
+    expect(derived.naturalMonthDown).toBeUndefined();
+    expect(derived.naturalMonthStart).toBeUndefined();
+  });
+
+  it("keeps billing-cycle and natural-month counters for an offline node", () => {
+    const derived = deriveNodeMetrics({
+      ...baseNode,
+      online: false,
+      metrics: null,
+      natural_month_rx: 0,
+      natural_month_tx: 0,
+    });
+    expect(derived.online).toBe(false);
+    expect(derived.netUp).toBe(0);
+    expect(derived.netDown).toBe(0);
+    expect(derived.trafficUp).toBe(600);
+    expect(derived.trafficDown).toBe(400);
+    expect(derived.naturalMonthUp).toBe(0);
+    expect(derived.naturalMonthDown).toBe(0);
   });
 });

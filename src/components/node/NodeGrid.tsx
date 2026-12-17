@@ -319,7 +319,7 @@ export function NodeGrid() {
   const visibleNodes = useMemo(
     () =>
       nodes.filter(
-        (node) => (me?.logged_in === true || !node.hidden) && !hiddenUuids.has(node.uuid),
+        (node) => (me?.logged_in === true || node.public !== false) && !hiddenUuids.has(node.uuid),
       ),
     [me?.logged_in, nodes, hiddenUuids],
   );
@@ -327,14 +327,14 @@ export function NodeGrid() {
   const visibleMeta = useMemo(
     () =>
       allMeta.filter(
-        (node) => (me?.logged_in === true || !node.hidden) && !hiddenUuids.has(node.uuid),
+        (node) => (me?.logged_in === true || node.public !== false) && !hiddenUuids.has(String(node.id)),
       ),
     [allMeta, me?.logged_in, hiddenUuids],
   );
   // 「名称」排序需要展示名(摘要无 name),从 meta 注入。
   const nameByUuid = useMemo(() => {
     const map = new Map<string, string>();
-    for (const node of visibleMeta) map.set(node.uuid, node.name?.trim() || node.uuid);
+    for (const node of visibleMeta) { const id = String(node.id); map.set(id, node.name?.trim() || id); }
     return map;
   }, [visibleMeta]);
   const overview = useMemo<HomeOverview>(() => {
@@ -354,13 +354,13 @@ export function NodeGrid() {
       trafficDown += node.trafficDown;
       if (
         allHaveNaturalMonth &&
-        typeof node.monthUp === "number" &&
-        Number.isFinite(node.monthUp) &&
-        typeof node.monthDown === "number" &&
-        Number.isFinite(node.monthDown)
+        typeof node.naturalMonthUp === "number" &&
+        Number.isFinite(node.naturalMonthUp) &&
+        typeof node.naturalMonthDown === "number" &&
+        Number.isFinite(node.naturalMonthDown)
       ) {
-        monthUp += node.monthUp;
-        monthDown += node.monthDown;
+        monthUp += node.naturalMonthUp;
+        monthDown += node.naturalMonthDown;
       } else {
         allHaveNaturalMonth = false;
       }
@@ -435,7 +435,7 @@ export function NodeGrid() {
     () =>
       selectedRegion === HOME_ALL_REGION
         ? groupFilteredNodes
-        : groupFilteredNodes.filter((node) => getDisplayRegionCode(node.region) === selectedRegion),
+        : groupFilteredNodes.filter((node) => getDisplayRegionCode(node.country) === selectedRegion),
     [groupFilteredNodes, selectedRegion],
   );
   const displayedNodeUuids = useMemo(

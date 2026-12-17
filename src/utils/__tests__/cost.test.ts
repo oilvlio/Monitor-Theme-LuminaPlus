@@ -11,7 +11,7 @@ import {
   normalizeCostRateApiUrl,
   DEFAULT_COST_RATE_API_URL,
 } from "@/utils/cost";
-import type { NodeInfo } from "@/types/models";
+import type { MonitorNode } from "@/types/models";
 
 const RATES = { USD: 1, CNY: 7 };
 const RATES_X = { USD: 1, EUR: 0.9, CNY: 7 };
@@ -26,17 +26,17 @@ type Summary = ReturnType<typeof calculateCostSummary>;
 const paidCount = (s: Summary) => s.details.filter((d) => d.counted).length;
 const noteCount = (s: Summary, note: string) => s.details.filter((d) => d.note === note).length;
 
-function node(overrides: Record<string, unknown>): NodeInfo {
+function node(overrides: Record<string, unknown>): MonitorNode {
   return {
-    uuid: "u1",
+    id: "u1",
     name: "node",
-    weight: 0,
+    sort: 0,
     price: 0,
     currency: "USD",
     billing_cycle: 30,
-    expired_at: "",
+    expires_at: "",
     ...overrides,
-  } as unknown as NodeInfo;
+  } as unknown as MonitorNode;
 }
 
 function inDays(days: number) {
@@ -52,7 +52,7 @@ describe("calculateCostSummary", () => {
     // 10 USD(=70 CNY)每 30 天一个周期,付到约 1 年后 → 还剩约 12 个周期的预付价值。
     // price 是每周期价格(后端 Client model + 自动续费逻辑已确认),所以剩余价值要按周期数放大
     const summary = calculateCostSummary(
-      [node({ price: 10, currency: "USD", billing_cycle: 30, expired_at: inDays(360) })],
+      [node({ price: 10, currency: "USD", billing_cycle: 30, expires_at: inDays(360) })],
       [],
       RATES,
     );
@@ -64,7 +64,7 @@ describe("calculateCostSummary", () => {
 
   it("reports one cycle of value for long-term (>100y) nodes", () => {
     const summary = calculateCostSummary(
-      [node({ price: 10, currency: "USD", billing_cycle: 30, expired_at: inDays(365 * 200) })],
+      [node({ price: 10, currency: "USD", billing_cycle: 30, expires_at: inDays(365 * 200) })],
       [],
       RATES,
     );
@@ -76,7 +76,7 @@ describe("calculateCostSummary", () => {
     // 导致其预付价值被完全从剩余价值里漏掉
     for (const sentinel of ["0001-01-01T00:00:00Z", "0", "-1", ""]) {
       const summary = calculateCostSummary(
-        [node({ price: 10, currency: "USD", billing_cycle: 30, expired_at: sentinel })],
+        [node({ price: 10, currency: "USD", billing_cycle: 30, expires_at: sentinel })],
         [],
         RATES,
       );
@@ -99,7 +99,7 @@ describe("calculateCostSummary", () => {
 
   it("counts free nodes separately and excludes them from totals", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "free", price: 0 })],
+      [node({ id: "free", price: 0 })],
       [],
       RATES,
     );
@@ -110,7 +110,7 @@ describe("calculateCostSummary", () => {
 
   it("honours the ignored-node list", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "skip", name: "ignored-box", price: 10, expired_at: inDays(10) })],
+      [node({ id: "skip", name: "ignored-box", price: 10, expires_at: inDays(10) })],
       ["ignored-box"],
       RATES,
     );
@@ -120,7 +120,7 @@ describe("calculateCostSummary", () => {
 
   it("converts currency into CNY for the total", () => {
     const summary = calculateCostSummary(
-      [node({ price: 10, currency: "USD", billing_cycle: 365, expired_at: inDays(200) })],
+      [node({ price: 10, currency: "USD", billing_cycle: 365, expires_at: inDays(200) })],
       [],
       RATES,
     );
@@ -131,7 +131,7 @@ describe("calculateCostSummary", () => {
 describe("calculateCostSummary — acquisition premiums", () => {
   it("adds a paid node's premium to premiumTotalCny and its detail", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "paid", price: 10, expired_at: inDays(10) })],
+      [node({ id: "paid", price: 10, expires_at: inDays(10) })],
       [],
       RATES,
       { paid: { amount: 50 } },
@@ -143,7 +143,7 @@ describe("calculateCostSummary — acquisition premiums", () => {
   it("keeps premiums for free nodes (premium is CNY, independent of price)", () => {
     // 防回归:溢价以前只在价格/汇率校验通过后才读取,免费节点填了溢价会被静默丢掉
     const summary = calculateCostSummary(
-      [node({ uuid: "free", price: 0 })],
+      [node({ id: "free", price: 0 })],
       [],
       RATES,
       { free: { amount: -30 } },
@@ -155,7 +155,7 @@ describe("calculateCostSummary — acquisition premiums", () => {
 
   it("keeps premiums for rate-missing nodes (premium needs no conversion)", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "nx", price: 10, currency: "GBP" })],
+      [node({ id: "nx", price: 10, currency: "GBP" })],
       [],
       RATES,
       { nx: { amount: 20 } },
@@ -167,7 +167,7 @@ describe("calculateCostSummary — acquisition premiums", () => {
 
   it("drops premiums for ignored nodes (whole node exits cost stats)", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "skip", name: "ignored-box", price: 10 })],
+      [node({ id: "skip", name: "ignored-box", price: 10 })],
       ["ignored-box"],
       RATES,
       { skip: { amount: 99, acquiredAt: agoDays(60) } },
@@ -183,7 +183,7 @@ describe("calculateCostSummary — premium amortization", () => {
   it("amortizes premium over the acquired-to-expiry span so fresh entries are stable", () => {
     // 300 天前收购、60 天后到期 → 摊销跨度 360 天 = 12 个月;溢价 120 → 月摊 10
     const summary = calculateCostSummary(
-      [node({ uuid: "p", price: 10, currency: "USD", billing_cycle: 30, expired_at: inDays(60) })],
+      [node({ id: "p", price: 10, currency: "USD", billing_cycle: 30, expires_at: inDays(60) })],
       [],
       RATES,
       { p: { amount: 120, acquiredAt: agoDays(300) } },
@@ -200,7 +200,7 @@ describe("calculateCostSummary — premium amortization", () => {
   it("amortizes today's entry over the remaining span, not the elapsed holding", () => {
     // 防回归:分母曾是「已持有月数」,刚录入时被钳到 1 → 月摊 = 全额溢价
     const summary = calculateCostSummary(
-      [node({ uuid: "p", price: 10, expired_at: inDays(300) })],
+      [node({ id: "p", price: 10, expires_at: inDays(300) })],
       [],
       RATES,
       { p: { amount: -100, acquiredAt: agoDays(0) } },
@@ -211,7 +211,7 @@ describe("calculateCostSummary — premium amortization", () => {
 
   it("clamps spans under one month and falls back to elapsed holding without an expiry", () => {
     const tiny = calculateCostSummary(
-      [node({ uuid: "p", price: 10, expired_at: inDays(10) })],
+      [node({ id: "p", price: 10, expires_at: inDays(10) })],
       [],
       RATES,
       { p: { amount: 60, acquiredAt: agoDays(5) } },
@@ -220,7 +220,7 @@ describe("calculateCostSummary — premium amortization", () => {
     expect(tiny.details[0].premiumMonthlyCny).toBe(60);
 
     const noExpiry = calculateCostSummary(
-      [node({ uuid: "p", price: 10, expired_at: "" })],
+      [node({ id: "p", price: 10, expires_at: "" })],
       [],
       RATES,
       { p: { amount: 30, acquiredAt: agoDays(90) } },
@@ -231,7 +231,7 @@ describe("calculateCostSummary — premium amortization", () => {
 
   it("degrades honestly without acquiredAt: no amortization, effective monthly equals monthly", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "p", price: 10, currency: "USD", billing_cycle: 30, expired_at: inDays(30) })],
+      [node({ id: "p", price: 10, currency: "USD", billing_cycle: 30, expires_at: inDays(30) })],
       [],
       RATES,
       { p: { amount: 100 } },
@@ -246,7 +246,7 @@ describe("calculateCostSummary — premium amortization", () => {
 
   it("drops the remaining premium to zero when a fixed-term node expires", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "p", price: 10, currency: "USD", billing_cycle: 30, expired_at: inDays(-1) })],
+      [node({ id: "p", price: 10, currency: "USD", billing_cycle: 30, expires_at: inDays(-1) })],
       [],
       RATES,
       { p: { amount: 500, paidCny: 1000, acquiredAt: agoDays(60) } },
@@ -263,8 +263,8 @@ describe("calculateCostSummary — annualized total & cycle validation", () => {
   it("annualizes totalCny so total === sum(monthly) * 12 across mixed cycles", () => {
     const summary = calculateCostSummary(
       [
-        node({ uuid: "m", price: 10, currency: "USD", billing_cycle: "monthly" }),
-        node({ uuid: "y", name: "yearly", price: 120, currency: "$", billing_cycle: "annual" }),
+        node({ id: "m", price: 10, currency: "USD", billing_cycle: "monthly" }),
+        node({ id: "y", name: "yearly", price: 120, currency: "$", billing_cycle: "annual" }),
       ],
       [],
       RATES,
@@ -277,7 +277,7 @@ describe("calculateCostSummary — annualized total & cycle validation", () => {
 
   it("converts via cross rates (EUR -> CNY)", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "e", price: 10, currency: "€", billing_cycle: "monthly" })],
+      [node({ id: "e", price: 10, currency: "€", billing_cycle: "monthly" })],
       [],
       RATES_X,
     );
@@ -287,7 +287,7 @@ describe("calculateCostSummary — annualized total & cycle validation", () => {
 
   it("skips nodes whose currency has no rate", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "jpy", price: 1000, currency: "JPY", billing_cycle: "monthly" })],
+      [node({ id: "jpy", price: 1000, currency: "JPY", billing_cycle: "monthly" })],
       [],
       RATES,
     );
@@ -299,8 +299,8 @@ describe("calculateCostSummary — annualized total & cycle validation", () => {
   it("falls back to a yearly cycle for invalid billing_cycle numerics", () => {
     const summary = calculateCostSummary(
       [
-        node({ uuid: "zero", price: 120, currency: "USD", billing_cycle: 0 }),
-        node({ uuid: "neg", name: "neg", price: 120, currency: "USD", billing_cycle: -7 }),
+        node({ id: "zero", price: 120, currency: "USD", billing_cycle: 0 }),
+        node({ id: "neg", name: "neg", price: 120, currency: "USD", billing_cycle: -7 }),
       ],
       [],
       RATES,
@@ -334,7 +334,7 @@ describe("calculateCostSummary — annualized total & cycle validation", () => {
 
   it("keeps lifetime (-1) purchases out of recurring totals", () => {
     const summary = calculateCostSummary(
-      [node({ uuid: "life", price: 99, currency: "USD", billing_cycle: "lifetime" })],
+      [node({ id: "life", price: 99, currency: "USD", billing_cycle: "lifetime" })],
       [],
       RATES,
     );
@@ -396,11 +396,11 @@ describe("cost helpers", () => {
     const acquired = calculateCostPremiumBasisAt(
       [
         node({
-          uuid: "acquired",
+          id: "acquired",
           price: 30,
           currency: "CNY",
           billing_cycle: 30,
-          expired_at: new Date(2026, 8, 15, 12).toISOString(),
+          expires_at: new Date(2026, 8, 15, 12).toISOString(),
         }),
       ],
       [],
@@ -412,11 +412,11 @@ describe("cost helpers", () => {
     const current = calculateCostPremiumBasisAt(
       [
         node({
-          uuid: "acquired",
+          id: "acquired",
           price: 30,
           currency: "CNY",
           billing_cycle: 30,
-          expired_at: new Date(2026, 8, 15, 12).toISOString(),
+          expires_at: new Date(2026, 8, 15, 12).toISOString(),
         }),
       ],
       [],

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { NodeInfo } from "@/types/models";
+import type { MonitorNode } from "@/types/models";
 import {
   collectMatchingNodeUuids,
   normalizeNodeIdentityList,
 } from "@/utils/nodeIdentity";
 
-function node(partial: Partial<NodeInfo> & Record<string, unknown>): NodeInfo {
-  return { uuid: "", name: "", ...partial } as NodeInfo;
+function node(partial: Partial<MonitorNode> & Record<string, unknown>): MonitorNode {
+  return { id: 0, name: "", ...partial } as MonitorNode;
 }
 
 describe("normalizeNodeIdentityList", () => {
@@ -19,18 +19,18 @@ describe("normalizeNodeIdentityList", () => {
 
 describe("collectMatchingNodeUuids", () => {
   const nodes = [
-    node({ uuid: "uuid-1", name: "东京-01" }),
-    node({ uuid: "uuid-2", name: "Osaka" }),
-    node({ uuid: "uuid-3", name: "HK", display_name: "香港节点" }),
+    node({ id: 1, name: "东京-01" }),
+    node({ id: 2, name: "Osaka" }),
+    node({ id: 3, name: "HK", display_name: "香港节点" }),
   ];
 
-  it("matches by name (case-insensitive) and by uuid", () => {
-    const matched = collectMatchingNodeUuids(nodes, ["东京-01", "UUID-2"]);
-    expect([...matched].sort()).toEqual(["uuid-1", "uuid-2"]);
+  it("matches by name (case-insensitive) and by id", () => {
+    const matched = collectMatchingNodeUuids(nodes, ["东京-01", "osaka"]);
+    expect([...matched].sort()).toEqual(["1", "2"]);
   });
 
   it("matches on alternate identity fields like display_name", () => {
-    expect([...collectMatchingNodeUuids(nodes, ["香港节点"])]).toEqual(["uuid-3"]);
+    expect([...collectMatchingNodeUuids(nodes, ["香港节点"])]).toEqual(["3"]);
   });
 
   it("returns an empty set when the list is empty or nothing matches", () => {

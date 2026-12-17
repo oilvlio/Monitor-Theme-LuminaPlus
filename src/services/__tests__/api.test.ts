@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { monitorNodeToInfo, monitorNodeToRealtime } from "@/services/api";
+import { deriveNodeMetrics } from "@/services/wsStore";
+import type { MonitorNode } from "@/types/models";
 
-const node = {
+const node: MonitorNode = {
   id: 7,
   name: "Tokyo",
   group: "Asia",
   sort: 20,
   public: true,
   online: true,
-  country: "jp",
+  country: "JP",
   last_seen: 1_760_000_000,
   os: "debian",
   kernel: "6.8.0",
@@ -21,16 +22,14 @@ const node = {
   disk_total: 16_000,
   price: 12,
   currency: "USD",
-  billing_cycle: "month",
-  expires_at: "2027-01-01T00:00:00Z",
+  billing_cycle: "monthly",
+  expires_at: "2027-01-01",
   traffic_limit: 10_000,
   traffic_mode: "sum",
   traffic_reset_day: 22,
   month_rx: 400,
   month_tx: 600,
-  ipv4: "203.0.113.7",
-  ipv6: "2001:db8::7",
-  remark: "edge",
+  public_remark: "",
   metrics: {
     uptime: 99,
     cpu: 37.5,
@@ -51,34 +50,29 @@ const node = {
   },
 };
 
-describe("monitor node adapter", () => {
-  it("maps monitor metadata to the LuminaPlus display model", () => {
-    expect(monitorNodeToInfo(node)).toMatchObject({
-      uuid: "7",
-      name: "Tokyo",
-      group: "Asia",
-      region: "JP",
-      virtualization: "KVM",
-      traffic_limit_type: "sum",
-      traffic_reset_day: 22,
-      ipv4: "203.0.113.7",
-    });
-  });
-
-  it("maps rates, resources and monthly traffic without swapping directions", () => {
-    expect(monitorNodeToRealtime(node)).toMatchObject({
+describe("native monitor node metrics", () => {
+  it("maps rates, resources and billing-cycle traffic without swapping directions", () => {
+    expect(deriveNodeMetrics(node)).toMatchObject({
       online: true,
-      cpu: { usage: 37.5 },
-      ram: { total: 8_000, used: 3_000 },
-      network: { up: 111, down: 222, totalUp: 600, totalDown: 400 },
-      connections: { tcp: 12, udp: 4 },
+      cpuPct: 37.5,
+      ramTotal: 8_000,
+      ramUsed: 3_000,
+      netUp: 111,
+      netDown: 222,
+      trafficUp: 600,
+      trafficDown: 400,
+      connectionsTcp: 12,
+      connectionsUdp: 4,
     });
   });
 
-  it("keeps monthly counters for an offline node", () => {
-    expect(monitorNodeToRealtime({ ...node, online: false, metrics: null })).toMatchObject({
+  it("keeps billing-cycle counters for an offline node", () => {
+    expect(deriveNodeMetrics({ ...node, online: false, metrics: null })).toMatchObject({
       online: false,
-      network: { up: 0, down: 0, totalUp: 600, totalDown: 400 },
+      netUp: 0,
+      netDown: 0,
+      trafficUp: 600,
+      trafficDown: 400,
     });
   });
 });

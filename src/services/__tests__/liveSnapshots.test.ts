@@ -183,8 +183,8 @@ describe("live snapshot delivery", () => {
     const request = api.getNodes();
     LiveSocket.instances[0].frame([node(72)]);
     finish(new Response(JSON.stringify({ nodes: [node(10)] })));
-    await request;
-    expect(await api.getNodesLatestStatus(["1"])).toMatchObject({ "1": { cpu: { usage: 72 } } });
+    // getNodes() 总是强制走网络；校验这次请求返回的仍是较新的 WS 快照，而不是过期的 HTTP 响应。
+    expect(await request).toMatchObject([{ id: 1, metrics: { cpu: 72 } }]);
   });
 
   it("renders a WS snapshot while the initial HTTP request is still pending", async () => {
@@ -204,10 +204,22 @@ describe("live snapshot delivery", () => {
     const store = await import("@/services/wsStore");
     const stop = store.retainStore(); await settle();
     LiveSocket.instances[0].frame([{ ...node(25), id: 2 }]); await settle();
-    expect(store.getAllNodeMetaSnapshot().map(n => n.uuid)).toEqual(["2"]);
+    expect(store.getAllNodeMetaSnapshot().map(n => String(n.id))).toEqual(["2"]);
     expect(store.getNodeMetricsSnapshot("2")?.cpuPct).toBe(25);
     LiveSocket.instances[0].frame([]); await settle();
     expect(store.getAllNodeMetaSnapshot()).toEqual([]);
     stop(); await settle();
+  });
+
+  it("does not poll /api/nodes while WS snapshots stay fresh", async () => {
+    const store = await import("@/services/wsStore");
+    const stop = store.retainStore();
+    const initialCalls = fetchMock.mock.calls.length;
+    for (let i = 0; i < 7; i += 1) {
+      LiveSocket.instances[0].frame([node(64 + i)]);
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(fetchMock.mock.calls.length).toBe(initialCalls);
+    stop();
   });
 });
