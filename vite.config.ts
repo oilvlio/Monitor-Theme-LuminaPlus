@@ -1,10 +1,23 @@
 import { fileURLToPath, URL } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+function skipHomePreloadInDev(): Plugin {
+  return {
+    name: "luminaplus-skip-home-preload-in-dev",
+    transformIndexHtml: {
+      order: "pre",
+      handler(html, ctx) {
+        if (!ctx.server) return html;
+        return html.replace(/\n[ \t]*<script data-luminaplus-home-preload>[\s\S]*?<\/script>/, "");
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), skipHomePreloadInDev()],
   server: {
     proxy: {
       "/api": {

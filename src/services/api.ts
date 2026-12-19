@@ -15,11 +15,16 @@ import type {
 } from "@/types/models";
 
 export type { MonitorMeResponse, MonitorMetrics, MonitorNode };
-import { fetchWithTimeout } from "@/utils/abort";
+import { fetchWithTimeout, withTimeoutSignal } from "@/utils/abort";
 
 const DEFAULT_API_TIMEOUT_MS = 12_000;
 const DEV_MOCK_SESSION_KEY = "monitor-luminaplus:dev-mock";
 const THEME_SHORT = "LuminaPlus";
+const PRELOAD_GLOBAL_KEY = "__LUMINAPLUS_PRELOAD__";
+
+interface PreloadWindow extends Window {
+  __LUMINAPLUS_PRELOAD__?: Record<string, unknown>;
+}
 
 interface ApiCallOptions {
   signal?: AbortSignal;
@@ -111,18 +116,78 @@ function string(value: unknown) {
   return typeof value === "string" ? value : "";
 }
 
-async function requestJson<T>(path: string, options?: ApiCallOptions): Promise<T> {
-  const response = await fetchWithTimeout(
-    path,
-    { credentials: "include", headers: { Accept: "application/json" } },
+function takePreloadedResponse(path: string): Promise<Response> | undefined {
+  if (typeof window === "undefined") return undefined;
+  const store = (window as PreloadWindow)[PRELOAD_GLOBAL_KEY];
+  if (!store || typeof store !== "object") return undefined;
+  const preloaded = store[path];
+  if (!preloaded || typeof (preloaded as PromiseLike<unknown>).then !== "function") return undefined;
+  // 预取只服务首屏第一次请求，失败或取消后也不能留给后续请求复用。
+  delete store[path];
+  return preloaded as Promise<Response>;
+}
+
+function awaitPreloadedResponse(
+  preloaded: Promise<Response>,
+  options?: ApiCallOptions,
+): Promise<Response> {
+  return withTimeoutSignal(
+    (signal) =>
+      new Promise<Response>((resolve, reject) => {
+        let settled = false;
+        const finish = (callback: () => void) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          callback();
+        };
+        const onAbort = () => {
+          const reason = signal.reason ?? new DOMException("Aborted", "AbortError");
+          finish(() => reject(reason));
+        };
+        preloaded.then(
+          (response) => finish(() => resolve(response)),
+          (error: unknown) => finish(() => reject(error)),
+        );
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }),
     options?.timeout ?? DEFAULT_API_TIMEOUT_MS,
     options?.signal,
   );
+}
+
+async function readJsonResponse<T>(response: Response, path: string): Promise<T> {
   if (!response.ok) {
     const detail = (await response.text()).trim();
     throw new ApiRequestError(detail || `Request failed: ${response.status}`, response.status, path);
   }
   return response.json() as Promise<T>;
+}
+
+interface JsonRequestResult<T> {
+  data: T;
+  preloaded: boolean;
+}
+
+async function requestJsonResult<T>(
+  path: string,
+  options?: ApiCallOptions,
+): Promise<JsonRequestResult<T>> {
+  const preloaded = takePreloadedResponse(path);
+  const response = preloaded
+    ? await awaitPreloadedResponse(preloaded, options)
+    : await fetchWithTimeout(
+        path,
+        { credentials: "include", headers: { Accept: "application/json" } },
+        options?.timeout ?? DEFAULT_API_TIMEOUT_MS,
+        options?.signal,
+      );
+  return { data: await readJsonResponse<T>(response, path), preloaded: preloaded !== undefined };
+}
+
+async function requestJson<T>(path: string, options?: ApiCallOptions): Promise<T> {
+  return (await requestJsonResult<T>(path, options)).data;
 }
 
 let cachedNodes: MonitorNode[] = [];
@@ -274,9 +339,14 @@ async function loadMonitorNodes(options?: ApiCallOptions, allowFreshCache = true
     return cachedNodes;
   }
   const revision = snapshotRevision;
-  const payload = await requestJson<{ nodes?: MonitorNode[] }>("/api/nodes", options);
+  const { data: payload, preloaded } = await requestJsonResult<{ nodes?: MonitorNode[] }>(
+    "/api/nodes",
+    options,
+  );
   // An HTTP fallback started before a WS frame must not replace the newer snapshot.
-  if (revision === snapshotRevision) acceptSnapshot(payload);
+  // Head preloads start before this module can open the socket, so any WS snapshot
+  // (even one received before this call) is newer than a preloaded HTTP response.
+  if (preloaded ? snapshotRevision === 0 : revision === snapshotRevision) acceptSnapshot(payload);
   return cachedNodes;
 }
 

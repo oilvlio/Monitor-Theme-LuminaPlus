@@ -3,6 +3,33 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script data-luminaplus-home-preload>
+      (() => {
+        const routePath = (window.location.pathname.replace(/\/+$/, "") || "/").toLowerCase();
+        if (routePath !== "/") return;
+        if (new URLSearchParams(window.location.search).get("view") === "theme-manage") return;
+
+        // 与 src/services/api.ts 的 DEFAULT_API_TIMEOUT_MS 保持一致。
+        const timeoutMs = 12_000;
+        const store = (window.__LUMINAPLUS_PRELOAD__ = window.__LUMINAPLUS_PRELOAD__ || {});
+        const paths = ["/api/me", "/api/themes/LuminaPlus/config", "/api/nodes"];
+        for (const path of paths) {
+          if (Object.prototype.hasOwnProperty.call(store, path)) continue;
+          try {
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+            const promise = fetch(path, {
+              credentials: "include",
+              headers: { Accept: "application/json" },
+              signal: controller.signal,
+            }).finally(() => window.clearTimeout(timer));
+            // 预取失败时可能没有消费者（例如私有站点不请求节点），避免未处理拒绝。
+            promise.catch(() => {});
+            store[path] = promise;
+          } catch {}
+        }
+      })();
+    </script>
     <meta
       name="keywords"
       content="Monitor Theme LuminaPlus, server monitor, real-time server status, server performance dashboard" />

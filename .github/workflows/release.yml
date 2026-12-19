@@ -30,7 +30,8 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.ref }}
 
       # 手动触发：版本号来自输入（留空按 patch 递增），自动同步 package.json / package-lock.json /
-      # theme.json 并提交回默认分支。推送 tag 触发：沿用旧流程，只校验版本一致，不改文件。
+      # theme.json；版本号提交等 lint/test/package 全部通过后再推回默认分支，避免校验失败时
+      # 默认分支留下未发布却已升级的版本号。推送 tag 触发：沿用旧流程，只校验版本一致，不改文件。
       - name: Prepare release version
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -78,11 +79,6 @@ jobs:
               theme.version = process.env.VERSION;
               fs.writeFileSync(file, JSON.stringify(theme, null, 2) + "\n");
             '
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add package.json package-lock.json theme.json
-            git commit -m "chore: release $version"
-            git push origin "HEAD:$DEFAULT_BRANCH"
           else
             version=${GITHUB_REF_NAME#v}
           fi
@@ -113,6 +109,19 @@ jobs:
             theme.tar.gz
             theme.tar.gz.sha256
             preview.png
+
+      # 校验和打包都通过后才推送版本号提交；tag 也在该提交上创建。
+      - name: Commit version bump
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json theme.json
+          git commit -m "chore: release $VERSION"
+          git push origin "HEAD:$DEFAULT_BRANCH"
 
       - name: Publish release
         run: |
