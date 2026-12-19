@@ -37,9 +37,10 @@ export function AppShell() {
   const isHomeDashboard =
     normalizedPath === "/" && new URLSearchParams(search).get("view") !== "theme-manage";
   const pullRefreshActive = isDataRoute && (normalizedPath !== "/" || isHomeDashboard);
-  const canHydrateHome =
-    isHomeDashboard && !isCheckingAccess && !accessError && !isPrivateVisitor;
-  const homeStoreStatus = useNodeStoreStatus(canHydrateHome);
+  const shouldPrefetchHome =
+    isHomeDashboard && !accessError && !isPrivateVisitor;
+  const canHydrateHome = shouldPrefetchHome && !isCheckingAccess;
+  const homeStoreStatus = useNodeStoreStatus(shouldPrefetchHome);
   const isCheckingHomeData =
     canHydrateHome && !homeStoreStatus.hydrated && !homeStoreStatus.nodeInfoError;
   const isCheckingShell = isCheckingAccess || isCheckingHomeData;

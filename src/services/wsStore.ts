@@ -1,5 +1,5 @@
 import type { MonitorNode, NodeMetrics, TrafficTrendSample } from "@/types/models";
-import { getNodes, hasFreshLiveSnapshot, subscribeLiveSnapshots } from "@/services/api";
+import { ApiRequestError, getNodes, hasFreshLiveSnapshot, subscribeLiveSnapshots } from "@/services/api";
 
 type Listener = () => void;
 
@@ -483,6 +483,7 @@ function ensureScrollTrackingStarted() {
 
 let hydrated = false;
 let nodeInfoError = false;
+let unauthorized = false;
 let syncPromise: Promise<void> | null = null;
 let syncController: AbortController | null = null;
 
@@ -599,7 +600,7 @@ let bootstrapBackoffTicks = 0;
 let bootstrapSkipTicks = 0;
 
 function syncNodes() {
-  if (hasFreshLiveSnapshot()) return Promise.resolve();
+  if (unauthorized || hasFreshLiveSnapshot()) return Promise.resolve();
   syncPromise ??= performNodesSync().finally(() => {
     syncPromise = null;
   });
@@ -617,6 +618,13 @@ async function performNodesSync() {
     bootstrapSkipTicks = 0;
   } catch (error) {
     if (controller.signal.aborted) return;
+    if (error instanceof ApiRequestError && error.status === 401) {
+      unauthorized = true;
+      bootstrapBackoffTicks = 0;
+      bootstrapSkipTicks = 0;
+      stopRefreshTimers();
+      return;
+    }
     bootstrapBackoffTicks = Math.min(
       bootstrapBackoffTicks > 0 ? bootstrapBackoffTicks * 2 : 1,
       BOOTSTRAP_MAX_BACKOFF_TICKS,
@@ -690,7 +698,7 @@ function startRefreshTimers() {
   // 只要 /api/ws 连接正常且快照新鲜，绝不定时发 HTTP /api/nodes；仅在 WS 断开或过期时回退。
   if (fallbackTimer == null) {
     fallbackTimer = window.setInterval(() => {
-      if (hasFreshLiveSnapshot()) return;
+      if (unauthorized || hasFreshLiveSnapshot()) return;
       if (bootstrapSkipTicks > 0) {
         bootstrapSkipTicks -= 1;
         return;
@@ -773,6 +781,7 @@ function stopStore() {
   refreshDeferredWhileScrolling = false;
   hydrated = false;
   nodeInfoError = false;
+  unauthorized = false;
   started = false;
   bootstrapBackoffTicks = 0;
   bootstrapSkipTicks = 0;

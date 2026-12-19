@@ -290,7 +290,7 @@ export async function loadThemeSettings(options?: ApiCallOptions): Promise<Recor
   return settings as Record<string, unknown>;
 }
 
-function describeThemeSettingsReadError(error: unknown) {
+export function describeThemeSettingsReadError(error: unknown) {
   if (error instanceof ApiRequestError) {
     if (error.status === 404 || error.status === 405) {
       return `monitor 未提供主题配置接口（HTTP ${error.status}），请升级 monitor`;
@@ -470,24 +470,11 @@ export async function getMe(options?: ApiCallOptions): Promise<Me> {
   return { logged_in: me.authed === true, username: "", uuid: "" };
 }
 
-export async function getPublicFromMe(
+export function buildPublicConfig(
   me: MonitorMeResponse,
-  options?: ApiCallOptions,
-): Promise<PublicConfig> {
-  // monitor 在私有站点会拒绝匿名读取主题配置。先返回站点的私有状态，
-  // 让访客看到登录入口；登录后仍需正常读取服务端配置。
-  const privateVisitor = me.public_page === false && me.authed !== true;
-  let themeSettings: Record<string, unknown> = {};
-  let themeSettingsError: string | undefined;
-  if (!privateVisitor) {
-    try {
-      themeSettings = await loadThemeSettings(options);
-    } catch (error) {
-      if (options?.signal?.aborted) throw error;
-      // 主题配置故障不能使公开首页整体不可用；设置页会用此错误阻止覆盖旧配置。
-      themeSettingsError = describeThemeSettingsReadError(error);
-    }
-  }
+  themeSettings: Record<string, unknown> = {},
+  themeSettingsError?: string,
+): PublicConfig {
   return {
     sitename: string(me.site_name) || "Monitor",
     description: "服务器运行状态",
@@ -505,6 +492,29 @@ export async function getPublicFromMe(
     theme_settings: themeSettings,
     theme_settings_error: themeSettingsError,
   };
+}
+
+export async function getPublicFromMe(
+  me: MonitorMeResponse,
+  options?: ApiCallOptions,
+): Promise<PublicConfig> {
+  // monitor 在私有站点会拒绝匿名读取主题配置。先返回站点的私有状态，
+  // 让访客看到登录入口；登录后仍需正常读取服务端配置。
+  const privateVisitor = me.public_page === false && me.authed !== true;
+  let themeSettings: Record<string, unknown> = {};
+  let themeSettingsError: string | undefined;
+  if (!privateVisitor) {
+    try {
+      themeSettings = await loadThemeSettings(options);
+    } catch (error) {
+      if (options?.signal?.aborted) throw error;
+      if (!(error instanceof ApiRequestError && error.status === 401)) {
+        // 主题配置故障不能使公开首页整体不可用；设置页会用此错误阻止覆盖旧配置。
+        themeSettingsError = describeThemeSettingsReadError(error);
+      }
+    }
+  }
+  return buildPublicConfig(me, themeSettings, themeSettingsError);
 }
 
 export async function getPublic(options?: ApiCallOptions): Promise<PublicConfig> {
