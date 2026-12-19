@@ -656,12 +656,28 @@ async function mapBatches<T, R>(
   size: number,
   mapper: (item: T) => Promise<R>,
   signal?: AbortSignal,
-) {
-  const output: PromiseSettledResult<R>[] = [];
-  for (let index = 0; index < items.length; index += size) {
-    if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
-    output.push(...(await Promise.allSettled(items.slice(index, index + size).map(mapper))));
-  }
+): Promise<PromiseSettledResult<R>[]> {
+  if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  const total = items.length;
+  if (total === 0) return [];
+  const concurrency = Math.max(1, Math.min(Math.floor(size) || 1, total));
+  const output = new Array<PromiseSettledResult<R>>(total);
+  let nextIndex = 0;
+
+  const worker = async () => {
+    while (nextIndex < total) {
+      if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+      const current = nextIndex;
+      nextIndex += 1;
+      try {
+        output[current] = { status: "fulfilled", value: await mapper(items[current]) };
+      } catch (reason) {
+        output[current] = { status: "rejected", reason };
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
   if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
   return output;
 }
