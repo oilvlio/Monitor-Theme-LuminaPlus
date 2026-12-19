@@ -41,10 +41,12 @@ export function publicConfigQueryOptions(client: QueryClient) {
     queryKey: ["public"],
     queryFn: async ({ signal }) => {
       // Launch /api/me and /api/themes/:short/config in parallel.
-      // fetchQuery reuses both fresh data and any in-flight request.
+      // /api/me may reuse fresh data. Theme settings use staleTime 0 so that
+      // invalidating ["public"] (e.g. after saving settings) always refetches
+      // them instead of serving the cached copy; in-flight requests are still shared.
       const mePromise = client.fetchQuery(monitorMeQueryOptions());
       const themePromise = client
-        .fetchQuery(themeSettingsQueryOptions())
+        .fetchQuery({ ...themeSettingsQueryOptions(), staleTime: 0 })
         .then(
           (settings) => ({ settings, error: undefined as unknown }),
           (error: unknown) => ({ settings: undefined as Record<string, unknown> | undefined, error }),

@@ -82,7 +82,10 @@ describe("home responsive layout contracts", () => {
   });
 
   it("keeps access and initial home hydration behind one shell-owned spinner", () => {
-    expect(appShellSource).toContain("useNodeStoreStatus(canHydrateHome)");
+    // Store hydration starts as soon as access is not ruled out (in parallel with
+    // the access check); the spinner is only released once access is confirmed.
+    expect(appShellSource).toContain("useNodeStoreStatus(shouldPrefetchHome)");
+    expect(appShellSource).toContain("const canHydrateHome = shouldPrefetchHome && !isCheckingAccess");
     expect(appShellSource).toContain("isCheckingAccess || isCheckingHomeData");
     expect(appShellSource).toContain("isCheckingShell ?");
     expect(routerSource).toContain('import { Home } from "@/pages/Home"');

@@ -68,13 +68,30 @@ describe("shared site queries", () => {
 
   it("does not request protected settings for a private anonymous visitor", async () => {
     const client = createClient();
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
       authed: false, public_page: false, site_name: "Private fleet",
     })));
     vi.stubGlobal("fetch", fetchMock);
     const config = await client.fetchQuery(publicConfigQueryOptions(client));
+    // Theme config is requested concurrently with /api/me; for a private anonymous
+    // visitor its result is discarded and never exposed in the public config.
     expect(config).toMatchObject({ private_site: true, theme_settings: {} });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(config.theme_settings_error).toBeUndefined();
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).sort()).toEqual([
+      "/api/me", "/api/themes/LuminaPlus/config",
+    ]);
+  });
+
+  it("treats a 401 from the concurrent settings request as an empty private config", async () => {
+    const client = createClient();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/api/me"
+        ? new Response(JSON.stringify({ authed: false, public_page: false, site_name: "Private fleet" }))
+        : new Response("unauthorized", { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const config = await client.fetchQuery(publicConfigQueryOptions(client));
+    expect(config).toMatchObject({ private_site: true, theme_settings: {} });
+    expect(config.theme_settings_error).toBeUndefined();
   });
 
   it("revalidates a changed session and uses the refreshed data for private settings", async () => {
@@ -100,19 +117,27 @@ describe("shared site queries", () => {
 
   it("preserves metadata errors instead of loading settings without access checks", async () => {
     const client = createClient();
-    const fetchMock = vi.fn(async () => new Response("unavailable", { status: 503 }));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/api/me"
+        ? new Response("unavailable", { status: 503 })
+        : new Response(JSON.stringify({ showGroupTabs: false })));
     vi.stubGlobal("fetch", fetchMock);
+    // The settings request runs concurrently, but its result is never used when
+    // access metadata fails: the /api/me error must surface unchanged.
     await expect(client.fetchQuery(publicConfigQueryOptions(client))).rejects.toMatchObject({
       status: 503, path: "/api/me",
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(client.getQueryData(["public"])).toBeUndefined();
   });
 
   it("cancels configuration loading without aborting the shared authentication request", async () => {
     const client = createClient();
     let resolveMe!: (response: Response) => void;
     let meSignal: AbortSignal | undefined;
-    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) !== "/api/me") {
+        return Promise.resolve(new Response(JSON.stringify({})));
+      }
       meSignal = init?.signal ?? undefined;
       return new Promise<Response>((resolve) => { resolveMe = resolve; });
     });
@@ -125,6 +150,6 @@ describe("shared site queries", () => {
     resolveMe(new Response(JSON.stringify({ authed: true, public_page: true })));
     expect(monitorMeToAuth(await authPromise).logged_in).toBe(true);
     await rejected;
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/api/me")).toHaveLength(1);
   });
 });
