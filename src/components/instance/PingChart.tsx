@@ -44,6 +44,7 @@ import {
   summarizePingRecords,
 } from "@/utils/pingMetrics";
 import { usePreferences } from "@/hooks/usePreferences";
+import { useThemeSettings } from "@/hooks/useThemeSettings";
 import type { PingRecord, PingTaskStats } from "@/types/models";
 
 export function togglePingTaskSelection(selected: ReadonlySet<number>, taskId: number) {
@@ -58,8 +59,6 @@ export function isPingTaskVisible(selected: ReadonlySet<number>, taskId: number)
 }
 
 const EMPTY_PING_STATS: PingTaskStats[] = [];
-// 与后端 points=720 / Zeno maxLatencyChartPoints 对齐：60s 的 240 点不再被二次压到 160。
-const MAX_RENDER_POINTS = 720;
 // 1 即关闭平滑(smoothByCount 对 <=1 原样返回);保留常量便于调参,非削峰模式当前不平滑。
 const SMOOTH_WINDOW_POINTS = 1;
 const SMOOTH_WINDOW_POINTS_PEAK = 13;
@@ -93,6 +92,7 @@ export function PingChart({
     [data?.windowLoss],
   );
   const { resolvedAppearance } = usePreferences();
+  const { historyChartPoints } = useThemeSettings();
   const { w, h, ref: chartSizeRef } = useResponsiveChartSize("wide");
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(new Set());
   const [chartMetric, setChartMetric] = useState<"latency" | "loss">("latency");
@@ -225,14 +225,14 @@ export function PingChart({
       points.map((point) => point[taskKey]),
     );
 
-    const reduced = downsampleAligned(times, perTask, MAX_RENDER_POINTS, !cutPeak);
+    const reduced = downsampleAligned(times, perTask, historyChartPoints, !cutPeak);
     const smoothed = smoothByCount(
       reduced.perTask,
       cutPeak ? SMOOTH_WINDOW_POINTS_PEAK : SMOOTH_WINDOW_POINTS,
     );
 
     return [reduced.times, ...smoothed] as uPlot.AlignedData;
-  }, [chartMetric, chartPoints, cutPeak, taskKeys]);
+  }, [chartMetric, chartPoints, cutPeak, historyChartPoints, taskKeys]);
 
   const lossChart = useMemo(() => {
     if (!chartPoints || chartMetric !== "loss") return null;
@@ -251,10 +251,10 @@ export function PingChart({
       lossTimes,
       lossPerTask,
       lossWeights,
-      MAX_RENDER_POINTS,
+      historyChartPoints,
     );
     return [reducedLoss.times, ...reducedLoss.perTask] as uPlot.AlignedData;
-  }, [chartMetric, chartPoints, taskKeys]);
+  }, [chartMetric, chartPoints, historyChartPoints, taskKeys]);
 
   const chart = chartMetric === "loss" ? lossChart : latencyChart;
 

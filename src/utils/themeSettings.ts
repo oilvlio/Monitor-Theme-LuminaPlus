@@ -46,6 +46,9 @@ export type AmbientEffect =
   | "fireworks";
 
 export const MAX_FIXED_FAKE_PING_LINES = 24;
+export const DEFAULT_HISTORY_CHART_POINTS = 720;
+export const MIN_HISTORY_CHART_POINTS = 240;
+export const MAX_HISTORY_CHART_POINTS = 1440;
 
 export const AMBIENT_EFFECTS: readonly AmbientEffect[] = [
   "sakura",
@@ -63,6 +66,7 @@ export interface ResolvedThemeSettings {
   enableAdminButton: boolean;
   hideAdminEntryWhenLoggedOut: boolean;
   showPingChart: boolean;
+  historyChartPoints: number;
   homepagePingBindings: HomepagePingTaskBindings;
   enableHomepageMultiPing: boolean;
   homepageMultiPingTaskIds: number[];
@@ -115,6 +119,7 @@ export const DEFAULT_THEME_SETTINGS: ResolvedThemeSettings = {
   enableAdminButton: true,
   hideAdminEntryWhenLoggedOut: false,
   showPingChart: true,
+  historyChartPoints: DEFAULT_HISTORY_CHART_POINTS,
   homepagePingBindings: {},
   enableHomepageMultiPing: false,
   homepageMultiPingTaskIds: [],
@@ -195,6 +200,20 @@ function normalizeMobileNodeViewMode(
 
 function enabledUnlessFalse(value: unknown) {
   return value !== false;
+}
+
+export function normalizeHistoryChartPoints(value: unknown) {
+  const points =
+    typeof value === "number"
+      ? value
+      : typeof value === "string"
+        ? Number.parseFloat(value)
+        : Number.NaN;
+  if (!Number.isFinite(points)) return DEFAULT_HISTORY_CHART_POINTS;
+  return Math.min(
+    MAX_HISTORY_CHART_POINTS,
+    Math.max(MIN_HISTORY_CHART_POINTS, Math.round(points)),
+  );
 }
 
 export function normalizeHomeHeaderVisibleSeconds(value: unknown) {
@@ -280,6 +299,7 @@ export function normalizeThemeSettings(
     hideAdminEntryWhenLoggedOut:
       settings?.hideAdminEntryWhenLoggedOut === true,
     showPingChart: enabledUnlessFalse(settings?.showPingChart),
+    historyChartPoints: normalizeHistoryChartPoints(settings?.historyChartPoints),
     homepagePingBindings: normalizeHomepagePingTaskBindings(settings?.homepagePingBindings),
     // 保留开关原值，让管理页能呈现并修复尚未选择默认线路的配置。
     enableHomepageMultiPing: settings?.enableHomepageMultiPing === true,

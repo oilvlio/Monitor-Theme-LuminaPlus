@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { usePublicConfig } from "@/hooks/usePublicConfig";
+import { setHistoryRequestPoints } from "@/services/api";
 import { normalizeThemeSettings, type ResolvedThemeSettings } from "@/utils/themeSettings";
 
 type RawThemeSettings = Parameters<typeof normalizeThemeSettings>[0];
@@ -13,6 +14,7 @@ function getCachedResolvedThemeSettings(raw: RawThemeSettings): ResolvedThemeSet
   }
   cachedRawThemeSettings = raw;
   cachedResolvedThemeSettings = normalizeThemeSettings(raw);
+  setHistoryRequestPoints(cachedResolvedThemeSettings.historyChartPoints);
   return cachedResolvedThemeSettings;
 }
 

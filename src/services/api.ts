@@ -1,3 +1,4 @@
+import { DEFAULT_HISTORY_CHART_POINTS, normalizeHistoryChartPoints } from "@/utils/themeSettings";
 import type {
   AdminClient,
   LoadRecord,
@@ -29,6 +30,13 @@ interface PreloadWindow extends Window {
 interface ApiCallOptions {
   signal?: AbortSignal;
   timeout?: number;
+  points?: number;
+}
+
+let historyRequestPoints = DEFAULT_HISTORY_CHART_POINTS;
+
+export function setHistoryRequestPoints(value: unknown) {
+  historyRequestPoints = normalizeHistoryChartPoints(value);
 }
 
 interface LoadRecordsOptions extends ApiCallOptions {
@@ -386,9 +394,10 @@ async function requestHistory(
   series: "metrics" | "ping",
   options?: ApiCallOptions,
 ): Promise<MonitorHistory> {
+  const points = normalizeHistoryChartPoints(options?.points ?? historyRequestPoints);
   const params = new URLSearchParams({
     hours: String(Math.max(1, Math.ceil(hours))),
-    points: "720",
+    points: String(points),
     series,
   });
   for (let attempt = 0; ; attempt += 1) {
@@ -453,7 +462,8 @@ function getHistory(
   if (signal?.aborted) {
     return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
   }
-  const key = `${uuid}\u0000${Math.max(1, Math.ceil(hours))}\u0000${series}\u0000${options?.timeout ?? DEFAULT_API_TIMEOUT_MS}`;
+  const points = normalizeHistoryChartPoints(options?.points ?? historyRequestPoints);
+  const key = `${uuid}\u0000${Math.max(1, Math.ceil(hours))}\u0000${series}\u0000${points}\u0000${options?.timeout ?? DEFAULT_API_TIMEOUT_MS}`;
   let shared = historyRequests.get(key);
   if (!shared) {
     const controller = new AbortController();

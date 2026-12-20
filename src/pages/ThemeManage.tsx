@@ -78,6 +78,10 @@ import {
 import {
   DEFAULT_THEME_SETTINGS,
   MAX_FIXED_FAKE_PING_LINES,
+  DEFAULT_HISTORY_CHART_POINTS,
+  MAX_HISTORY_CHART_POINTS,
+  MIN_HISTORY_CHART_POINTS,
+  normalizeHistoryChartPoints,
   normalizeHomeHeaderVisibleSeconds,
   normalizeThemeSettings,
   type AmbientEffect,
@@ -197,6 +201,7 @@ function pickManagedThemeSettings(settings: ResolvedThemeSettings) {
     homepageMultiPingNodeTaskIds: settings.homepageMultiPingNodeTaskIds,
     fakePingForUnbound: settings.fakePingForUnbound,
     fakePingLineCount: settings.fakePingLineCount,
+    historyChartPoints: settings.historyChartPoints,
     enableHomeHeaderAutoHide: settings.enableHomeHeaderAutoHide,
     homeHeaderVisibleSeconds: settings.homeHeaderVisibleSeconds,
     showHomeOverview: settings.showHomeOverview,
@@ -1955,6 +1960,40 @@ export function ThemeManage() {
             checked={draft.fakePingForUnbound}
             onPatch={patch}
           />
+
+          <div className="surface-inset flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <span className="min-w-0">
+              <span className="block text-[13px] font-medium text-[var(--text-primary)]">
+                图表历史采样点数
+              </span>
+              <span className="mt-1 block text-[11px] leading-relaxed text-[var(--text-tertiary)]">
+                请求历史接口时的 points 参数与 Ping 折线渲染上限，可设 {MIN_HISTORY_CHART_POINTS}–{MAX_HISTORY_CHART_POINTS}，默认 {DEFAULT_HISTORY_CHART_POINTS}。
+              </span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <input
+                type="number"
+                min={MIN_HISTORY_CHART_POINTS}
+                max={MAX_HISTORY_CHART_POINTS}
+                step={1}
+                inputMode="numeric"
+                value={draft.historyChartPoints}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  if (raw === "") return;
+                  const parsed = Number.parseFloat(raw);
+                  if (!Number.isFinite(parsed)) return;
+                  patch("historyChartPoints", Math.round(parsed));
+                }}
+                onBlur={(event) => {
+                  patch("historyChartPoints", normalizeHistoryChartPoints(event.target.value));
+                }}
+                aria-label="图表历史采样点数"
+                className="surface-inset w-24 px-3 py-2 text-right text-[13px] tabular outline-none"
+              />
+              <span className="text-[13px] font-medium text-[var(--text-tertiary)]">点</span>
+            </span>
+          </div>
 
           {draft.fakePingForUnbound && draft.enableHomepageMultiPing && (
             <label className="surface-inset flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">

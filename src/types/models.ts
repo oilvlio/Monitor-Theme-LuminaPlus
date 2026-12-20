@@ -177,6 +177,7 @@ export interface ThemeSettings {
   enableAdminButton?: boolean;
   hideAdminEntryWhenLoggedOut?: boolean;
   showPingChart?: boolean;
+  historyChartPoints?: number;
   homepagePingBindings?: Record<string, string[]>;
   enableHomepageMultiPing?: boolean;
   homepageMultiPingTaskIds?: number[];
