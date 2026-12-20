@@ -175,7 +175,7 @@ export function countOverRangeByTier(series: PingSeries, axisMax: number) {
     if (!isValidLatency(value)) continue;
     valid += 1;
     const tier = classifyOverRange(value, axisMax);
-    if (tier >= 0) {
+    if (tier !== -1) {
       over += 1;
       tiers[tier] += 1;
     }
