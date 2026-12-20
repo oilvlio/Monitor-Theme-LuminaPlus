@@ -2459,6 +2459,12 @@ body::after {
   border-radius: 1px;
 }
 
+.instance-ping-anomaly-block {
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+}
+
 .instance-ping-anomaly-dot {
   width: 8px;
   height: 8px;

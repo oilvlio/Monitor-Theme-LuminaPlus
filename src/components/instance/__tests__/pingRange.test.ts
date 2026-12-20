@@ -3,6 +3,7 @@ import {
   classifyOverRange,
   clipSeriesToAxis,
   countOverRange,
+  countOverRangeByTier,
   niceCeil,
   resolveAutoLatencyRange,
   seriesPercentile,
@@ -162,5 +163,6 @@ describe("clipSeriesToAxis / countOverRange", () => {
 
   it("counts valid samples and the ones beyond the axis", () => {
     expect(countOverRange(series, 50)).toEqual({ valid: 4, over: 2 });
+    expect(countOverRangeByTier(series, 50)).toEqual({ valid: 4, over: 2, tiers: [1, 0, 1] });
   });
 });

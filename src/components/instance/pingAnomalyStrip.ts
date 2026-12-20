@@ -14,7 +14,7 @@ const STRIP_TOP_GAP = 6;
 const STRIP_ROW_HEIGHT = 8;
 const STRIP_ROW_GAP = 4;
 const STRIP_BOTTOM_PAD = 2;
-const DOT_RADIUS = 3;
+const MIN_ANOMALY_BLOCK_WIDTH = STRIP_ROW_HEIGHT;
 
 /** 色带占用的额外高度（css px）；没有行时为 0。 */
 export function stripExtraHeight(rows: number): number {
@@ -27,6 +27,8 @@ export function stripExtraHeight(rows: number): number {
 export interface AnomalyStripRow {
   /** 行首小圆点的颜色，用来对应线路。 */
   color: string;
+  /** 可选的任务名称，绘制在行首圆点左侧。 */
+  label?: string;
   values: PingSeries;
 }
 
@@ -35,6 +37,8 @@ export interface AnomalyStripSpec {
   rows: readonly AnomalyStripRow[];
   axisMax: number;
   trackColor: string;
+  /** 左侧任务名称的文字颜色。 */
+  labelColor?: string;
 }
 
 /**
@@ -71,6 +75,14 @@ export function drawAnomalyStrip(u: uPlot, spec: AnomalyStripSpec) {
     ctx.beginPath();
     ctx.arc(left - 8 * ratio, centerY, 2.5 * ratio, 0, Math.PI * 2);
     ctx.fill();
+
+    if (row.label && typeof ctx.fillText === "function") {
+      ctx.fillStyle = spec.labelColor ?? row.color;
+      ctx.font = `${10 * ratio}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(row.label, left - 14 * ratio, centerY, Math.max(0, left - 16 * ratio));
+    }
 
     // 典型采样间隔按这条线路自己的数据算：undefined 是别的线路的对齐锚点，不算这条线路的采样。
     const ownTimes: number[] = [];
@@ -128,13 +140,12 @@ export function drawAnomalyStrip(u: uPlot, spec: AnomalyStripSpec) {
     }
     flushRun();
 
-    // 异常点后画，压在绿色竖线之上；最慢的最后画，避免被浅色点盖住。
+    // 异常方块后画，压在绿色色带之上；最慢的最后画，避免被浅色方块盖住。
+    const blockWidth = Math.max(halfCell * 2, MIN_ANOMALY_BLOCK_WIDTH * ratio);
     dots.sort((a, b) => a.tier - b.tier);
     for (const dot of dots) {
       ctx.fillStyle = ANOMALY_COLORS.tiers[dot.tier];
-      ctx.beginPath();
-      ctx.arc(dot.x, centerY, DOT_RADIUS * ratio, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(dot.x - blockWidth / 2, y, blockWidth, rowHeight);
     }
   });
   ctx.restore();

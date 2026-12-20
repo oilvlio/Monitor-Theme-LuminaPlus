@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Flag } from "@/components/ui/Flag";
 import { useAuth } from "@/hooks/useAuth";
@@ -43,12 +43,6 @@ import { MiniNodeCard } from "./MiniNodeCard";
 import { NodeCard } from "./NodeCard";
 import { NodeListView } from "./NodeListView";
 import { canViewCosts, type NodeViewMode } from "@/utils/themeSettings";
-
-const HomeTaskPingPanel = lazy(() =>
-  import("@/components/home/HomeTaskPingPanel").then((module) => ({
-    default: module.HomeTaskPingPanel,
-  })),
-);
 
 // 卡片视图网格密度；列表档由独立组件布局。
 const GRID_LAYOUT: Record<NodeViewMode, { className: string; minColumnWidth: number }> = {
@@ -615,9 +609,6 @@ export function NodeGrid() {
           onSelectRegion={setSelectedRegion}
         />
       )}
-      <Suspense fallback={null}>
-        <HomeTaskPingPanel nodeUuids={orderedUuids} />
-      </Suspense>
       {isList ? (
         <NodeListView uuids={orderedUuids} showCosts={costsVisible} />
       ) : (

@@ -164,3 +164,21 @@ export function countOverRange(series: PingSeries, axisMax: number) {
   }
   return { valid, over };
 }
+
+/** 统计一条线路在量程之外的采样个数，并按超出倍数分档（valid 是全部有效采样数）。 */
+export function countOverRangeByTier(series: PingSeries, axisMax: number) {
+  let valid = 0;
+  let over = 0;
+  const tiers: [number, number, number] = [0, 0, 0];
+  for (let index = 0; index < series.length; index += 1) {
+    const value = series[index];
+    if (!isValidLatency(value)) continue;
+    valid += 1;
+    const tier = classifyOverRange(value, axisMax);
+    if (tier >= 0) {
+      over += 1;
+      tiers[tier] += 1;
+    }
+  }
+  return { valid, over, tiers };
+}

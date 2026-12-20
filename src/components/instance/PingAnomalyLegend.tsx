@@ -6,6 +6,7 @@ export interface PingAnomalyStat {
   color: string;
   valid: number;
   over: number;
+  tiers?: readonly [number, number, number];
 }
 
 export function PingAnomalyLegend({
@@ -17,6 +18,15 @@ export function PingAnomalyLegend({
   axisMax: number;
   stats: readonly PingAnomalyStat[];
 }) {
+  const totalValid = stats.reduce((sum, stat) => sum + stat.valid, 0);
+  const tierCounts: [number, number, number] = [0, 0, 0];
+  for (const stat of stats) {
+    if (!stat.tiers) continue;
+    tierCounts[0] += stat.tiers[0];
+    tierCounts[1] += stat.tiers[1];
+    tierCounts[2] += stat.tiers[2];
+  }
+
   return (
     <div className="instance-ping-anomaly" aria-label="异常色带图例">
       <div className="instance-ping-anomaly-legend">
@@ -32,16 +42,21 @@ export function PingAnomalyLegend({
           `${axisMax}–${axisMax * 2} ms`,
           `${axisMax * 2}–${axisMax * 5} ms`,
           `> ${axisMax * 5} ms`,
-        ].map((label, tier) => (
-          <span key={label}>
-            <i
-              className="instance-ping-anomaly-dot"
-              style={{ background: ANOMALY_COLORS.tiers[tier] }}
-              aria-hidden
-            />
-            {label}
-          </span>
-        ))}
+        ].map((label, tier) => {
+          const count = tierCounts[tier];
+          const pct =
+            totalValid > 0 ? `（${((count / totalValid) * 100).toFixed(1)}%）` : "";
+          return (
+            <span key={label}>
+              <i
+                className="instance-ping-anomaly-block"
+                style={{ background: ANOMALY_COLORS.tiers[tier] }}
+                aria-hidden
+              />
+              {label}：{count} 个{pct}
+            </span>
+          );
+        })}
         <span>
           <i className="instance-ping-anomaly-empty" aria-hidden />
           丢包 / 无数据（留空）

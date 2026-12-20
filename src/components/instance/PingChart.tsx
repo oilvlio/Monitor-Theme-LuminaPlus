@@ -18,7 +18,7 @@ import { ChartTooltip, SwitchToggle } from "./ChartParts";
 import { alignPingChartRecords } from "./pingChartData";
 import {
   clipSeriesToAxis,
-  countOverRange,
+  countOverRangeByTier,
   resolveAutoLatencyRange,
   type PingSeries,
 } from "./pingRange";
@@ -288,25 +288,27 @@ export function PingChart({
 
   const anomalyStrip = useMemo(() => {
     if (autoAxisMax == null || !latencyChart) return null;
-    const rows: Array<{ color: string; values: PingSeries }> = [];
+    const rows: Array<{ color: string; label: string; values: PingSeries }> = [];
     const stats: Array<{
       id: number;
       label: string;
       color: string;
       valid: number;
       over: number;
+      tiers: [number, number, number];
     }> = [];
     for (const task of visibleTasks) {
       const index = taskIndexById.get(task.id) ?? 0;
       const values = latencyChart[index + 1] as PingSeries | undefined;
       if (!values) continue;
+      const label = taskLabels.get(task.id) ?? `任务 #${task.id}`;
       const color = taskColors.get(task.id) ?? colorForSeries(index, tasks.length);
-      rows.push({ color, values });
+      rows.push({ color, label, values });
       stats.push({
         id: task.id,
-        label: taskLabels.get(task.id) ?? `任务 #${task.id}`,
+        label,
         color,
-        ...countOverRange(values, autoAxisMax),
+        ...countOverRangeByTier(values, autoAxisMax),
       });
     }
     if (rows.length === 0) return null;
@@ -473,6 +475,7 @@ export function PingChart({
               rows: anomalyStrip.rows,
               axisMax: anomalyStrip.axisMax,
               trackColor: grid,
+              labelColor: text,
             });
           },
         ],
